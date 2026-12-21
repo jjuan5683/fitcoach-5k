@@ -4193,7 +4193,12 @@ function fcCalCardHtml() {
     const WORKOUT_TYPE_OPTIONS = [
       ...PACE_REF_ROWS.filter(r => !r.march).map(r => ({ type: r.type, label: r.label })), // marches are typed by the boots
       { type: 'race_sim', label: { en: 'Race Simulation', es: 'Simulacro de Carrera' } },
-      { type: 'cross_training', label: { en: 'Cross Training', es: 'Entrenamiento Cruzado' } }
+      { type: 'cross_training', label: { en: 'Cross Training', es: 'Entrenamiento Cruzado' } },
+      // 2026.12.21-1: pruebas de calibración y carreras (el tipo escogido a mano gana sobre el día del plan)
+      { type: 'lthr_test', label: { en: 'Threshold test (30 min)', es: 'Prueba de umbral (30 min)' } },
+      { type: 'z2_test', label: { en: 'Z2 test (drift)', es: 'Prueba de Z2 (deriva)' } },
+      { type: 'race5k', label: { en: '5K race', es: 'Carrera de 5K' } },
+      { type: 'race10k', label: { en: '10K race', es: 'Carrera de 10K' } }
     ];
 
     // Evaluate if a pace override is prudent based on fitness, fatigue, recent decoupling
@@ -5828,7 +5833,7 @@ function fcCalCardHtml() {
       // Cool-down walked instead of jogged.
       // 2026.11.10-3: caminar el trote final no es falla si la FC quedó bajo el techo (140; 145 con sensación >80 °F).
       const cdFeels = parseFloat(String(act?.manualFields?.feelsLike || '').replace(',', '.'));
-      const cdCeil = !isNaN(cdFeels) && cdFeels > 80 ? 145 : 140;
+      const cdCeil = !isNaN(cdFeels) && cdFeels > fcRule('heatHot') ? fcRule('cooldownFaultHot') : fcRule('cooldownFault');
       const cdOk = rm && rm.cooldown && rm.cooldown.avgHR && rm.cooldown.avgHR <= cdCeil;
       // 2026.11.20-8: regla del 23-nov — caminar el trote final cuenta como cumplido; ya no es alerta.
       if (false && rm && rm.cooldown && !cdOk && /trote\s+final/.test(notes) && rm.cooldown.paceSecPerMi > 17 * 60) {
@@ -5900,7 +5905,14 @@ function fcCalCardHtml() {
 
     // One set of "Planeado vs Real" rows shared by the Markdown report and the in-app card.
     // Row: [metric, target, actual, delta, verdict]. Verdict 'Informativo' never counts as a miss.
+    // 2026.12.21-1: en una prueba de calibración, distancia y duración son informativas (el ritmo es libre).
     function planVsActualRows(linkedSession, t) {
+      const rows = planVsActualRowsBase(linkedSession, t);
+      const k = typeof activityKind === 'function' ? activityKind(t).key : '';
+      if ((k === 'lthr_test' || k === 'z2_test') && Array.isArray(rows)) rows.forEach(r => { if (r[0] === 'Distancia' || r[0] === 'Duración') r[4] = 'Informativo'; });
+      return rows;
+    }
+    function planVsActualRowsBase(linkedSession, t) {
       const a = t.analysis || {};
       const lthr = state.profile?.lthr || 174;
       const rows = [];
@@ -7640,7 +7652,7 @@ function fcCalCardHtml() {
           targetLow: MI_M / 750, targetHigh: MI_M / 720, paceText: '12:00–12:30/mi',
           label: 'Ritmo sostenido: arranque', cue: 'Primeros 2 min controlados aunque te sientas bien.', fitName: 'RS arranque' });
         st({ durationType: 'time', durationValue: (minLo - 2) * 60, intensity: 'active', ...hr(lo, hi),
-          label: 'Ritmo sostenido', cue: (minHi ? `${minLo} min (hasta ${minHi} si la FC está estable). ` : '') + 'Si pasas de 174 más de 60 s, baja el ritmo.',
+          label: 'Ritmo sostenido', cue: (minHi ? `${minLo} min (hasta ${minHi} si la FC está estable). ` : '') + `Si pasas de ${state.profile?.lthr || 174} más de 60 s, baja el ritmo.`,
           fitName: 'Ritmo sostenido' });
         cooldown();
         steps.planParsed = 'exact';
@@ -8208,7 +8220,7 @@ function fcCalCardHtml() {
         strength: es ? 'Esfuerzo 7/10, nunca al fallo' : 'Effort 7/10, never to failure'
       };
       add(es ? 'OBJETIVO' : 'OBJECTIVE', OBJ[k]);
-      const fc = k === 'easy' || k === 'long' ? `${fcLine[1] || z.z2lo}–${fcLine[2] || z.z2hi} · ${es ? 'alerta en 145 con calor' : 'alert at 145 when hot'}`
+      const fc = k === 'easy' || k === 'long' ? `${fcLine[1] || z.z2lo}–${fcLine[2] || z.z2hi} · ${es ? `alerta en ${fcRule('easyAlertHR')} con calor` : `alert at ${fcRule('easyAlertHR')} when hot`}`
         : k === 'march' ? '≤150' : k === 'tempo' ? `${z.z4lo}–172` : k === 'course' ? `${z.z4lo}–180` : (k === 'hills' || k === 'intervals') ? `Z4–Z5 (≥${z.z4lo})` : '';
       // Lo que ya dice el número grande de la tarjeta no se repite.
       const hl = (typeof sessionHeadline === 'function' && sessionHeadline(s)) || {};
@@ -13569,6 +13581,10 @@ function fcCalCardHtml() {
         if (isCourseSession(linked)) { a.courseSegment = detectCourseSegment(activity, lthr); if (a.courseSegment) a.workSegment = null; }
         else if (typeKey === 'intervals' || typeKey === 'hill') a.repMatch = matchPlannedReps(activity, linked, lthr);
       } catch (e) { console.warn('structured analysis failed', e); }
+      // 2026.12.21-1: una prueba de calibración no se evalúa como ritmo sostenido ni como fácil.
+      const testKind = activityKind(activity).key;
+      const isTest = testKind === 'lthr_test' || testKind === 'z2_test';
+      if (isTest) { a.workSegment = null; a.repMatch = null; a.courseSegment = null; }
 
       // ── Whole-session decoupling and drift: only meaningful for a continuous, steady run ──
       if (Array.isArray(a.realSplitsMi)) {
@@ -13646,6 +13662,7 @@ function fcCalCardHtml() {
       a.sessionScore = scored.score;
       a.sessionGrade = scored.grade;
       a.scoredOn = seg ? 'work_block' : csg ? 'course' : a.repMatch ? 'reps' : 'session';
+      if (isTest) { a.sessionGrade = 'N/A'; a.scoredOn = 'test'; }
 
       if (a.categoryGrades) {
         a.categoryGrades = calcCategoryGrades({
@@ -14111,9 +14128,17 @@ function fcCalCardHtml() {
       if (!act) return mk('none', 'Sin tipo', 'Untyped');
       if (act.sport === 'biking') return mk('bike', 'Bicicleta', 'Bike');
       if (gearById(act.manualFields?.gearId)?.kind === 'boot') return mk('march', 'Rucking', 'Rucking');
+      // 2026.12.21-1: pruebas y carreras escogidas a mano ganan sobre el tipo del día del plan.
+      const mty = act.manualFields?.trainingType || '';
+      if (mty === 'lthr_test') return mk('lthr_test', 'Prueba de umbral', 'Threshold test');
+      if (mty === 'z2_test') return mk('z2_test', 'Prueba de Z2', 'Z2 test');
+      if (mty === 'race5k') return mk('race', 'Carrera de 5K', '5K race');
+      if (mty === 'race10k') return mk('race', 'Carrera de 10K', '10K race');
       const linked = act.linkedPlanDay ? state.plan.find(p => p.day === act.linkedPlanDay) : null;
       const ty = (linked && linked.type) || act.manualFields?.trainingType || '';
       const txt = String(linked?.notes || '').toLowerCase();
+      if (/prueba de umbral/.test(txt)) return mk('lthr_test', 'Prueba de umbral', 'Threshold test');
+      if (/prueba de z2|z2 por deriva/.test(txt)) return mk('z2_test', 'Prueba de Z2', 'Z2 test');
       switch (ty) {
         case 'easy': return mk('easy', 'Carrera fácil', 'Easy run');
         case 'long': return mk('long', 'Larga', 'Long run');
@@ -14138,7 +14163,7 @@ function fcCalCardHtml() {
       const N = (...ns) => ns.map(n => ({ v: String(n), en: String(n) }));
       const q = (id, es, en, kind, opts) => ({ id: 'ps_' + id, es, en, kind: kind || 'text', opts: opts || [] });
       const NO3 = [O('No', 'No'), O('Leve y pasó', 'Mild, it passed'), O('Sí, tuve que parar', 'Yes, I had to stop')];
-      const quality = ['intervals', 'tempo', 'course', 'hills', 'race'].includes(key);
+      const quality = ['intervals', 'tempo', 'course', 'hills', 'race', 'lthr_test'].includes(key);
       const list = [
         q('waterBefore', 'Agua antes (oz)', 'Water before (oz)', 'num', N(0, 4, 6, 8, 12, 16)),
         q('waterDuring', 'Agua durante (oz)', 'Water during (oz)', 'num', N(0, 4, 6, 8, 12, 16)),
@@ -14260,15 +14285,31 @@ function fcCalCardHtml() {
       const tz = a.timeInZones, zs = tz && tz.seconds, tot = (tz && tz.totalSec) || 0;
       const linked = act.linkedPlanDay ? state.plan.find(p => p.day === act.linkedPlanDay) : null;
       const ss = sessionSamples(act), L = ss && ss.list ? ss.list : null;
+      const lthrC = state.profile?.lthr || 174, easyAlert = fcRule('easyAlertHR');
+
+      // ── 2026.12.21-1: pruebas de calibración: se informa el resultado, no se califica ──
+      if (key === 'lthr_test' || key === 'z2_test') {
+        const r = key === 'lthr_test' ? fcLthrFromAct(act) : fcDriftFromAct(act);
+        if (r.err) addBad(`Prueba: ${r.err}`, 'Revisa que la actividad tenga las vueltas de la prueba y vuelve a subir el TCX.');
+        else if (key === 'lthr_test') {
+          if (r.valid) good.push(`Prueba de umbral válida: ${r.lthr} lpm (FC media de los últimos 20 min).`);
+          const dlt = r.lthr - lthrC;
+          if (Math.abs(dlt) >= 3) fix.push(`El umbral salió ${dlt > 0 ? '+' : ''}${dlt} lpm contra el perfil (${lthrC}): aplícalo en Calibración y en el reloj el mismo día.`);
+          if (r.cv <= 4) good.push(`Ritmo parejo en los 30 min (CV ${r.cv.toFixed(1)} %).`);
+        } else {
+          good.push(`Prueba de Z2: ${r.verdict}`);
+        }
+        (r.warn || []).forEach(w => addBad(w, key === 'lthr_test' ? 'Repite la prueba otro día con las condiciones del protocolo.' : 'Repite la prueba de Z2 en plano, a ritmo fijo y sin parar.'));
+      }
 
       // ── Días fáciles y largos: zona, arranque, cadencia, desacople, caminatas, esfuerzo ──
       if (easyLike && zs && tot > 60) {
         const z3 = zs[3] || 0, z45 = (zs[4] || 0) + (zs[5] || 0), over = z3 + z45, pct = Math.round(over / tot * 100);
         if (pct > 10) addBad(`${mmss(z3)} en Z3${z45 >= 30 ? ' y ' + mmss(z45) + ' en Z4–Z5' : ''} (${pct} % del tiempo sobre 148 lpm). Un día ${key === 'long' ? 'largo' : 'fácil'} se queda en Z2.`,
-          'Pon la alerta del reloj en 145 (con calor); cuando suene, baja el ritmo o camina 20–30 s hasta ~135 y retoma.');
+          `Pon la alerta del reloj en ${easyAlert} (con calor); cuando suene, baja el ritmo o camina 20–30 s hasta ~${easyAlert - 10} y retoma.`);
         else if (pct <= 5) good.push(`Disciplina de zona: ${100 - pct} % del tiempo en Z1–Z2 (solo ${mmss(over)} sobre 148 lpm).`);
         const sp1 = a.realSplitsMi && a.realSplitsMi[0];
-        if (sp1 && !sp1.partial && sp1.avgHR >= 145) addBad(`Milla 1 con FC ${Math.round(sp1.avgHR)} lpm: saliste más rápido de lo que pide la zona.`,
+        if (sp1 && !sp1.partial && sp1.avgHR >= easyAlert) addBad(`Milla 1 con FC ${Math.round(sp1.avgHR)} lpm: saliste más rápido de lo que pide la zona.`,
           'Los primeros 10 min a ritmo fijo y suave, sin dejarte llevar por el ritmo promedio del reloj.');
         const cad = act.avgCadSPM;
         if (cad >= 168) good.push(`Cadencia de ${cad} spm (meta ≥168).`);
@@ -14278,7 +14319,7 @@ function fcCalCardHtml() {
           if (v <= 5) good.push(`Desacople de ${v.toFixed(1)} %: base aeróbica sólida en esta sesión.`);
           else if (v > 7.5) addBad(`Desacople de ${v.toFixed(1)} % (meta <7.5 %).`, 'Baja el ritmo para que la FC no suba a mitad de sesión y revisa hidratación y calor.');
         }
-        const ws = (a.runWalk && a.runWalk.walkSegments) || [];
+        const ws = ((a.runWalk && a.runWalk.walkSegments) || []).filter(w => (w.durationSec || 0) >= 15); // 2026.12.21-1: paradas <15 s (agua) no cuentan
         if (ws.length) addBad(`${ws.length} caminata(s) (${mmss(ws.reduce((x, w) => x + (w.durationSec || 0), 0))} en total) en una sesión continua.`, 'Baja el ritmo antes de que la FC pase de 148 para no tener que parar.');
         else if (a.runWalk && a.runWalk.runPct >= 98) good.push('Sesión continua, sin caminatas.');
         const rpe = num(mf.rpe);
@@ -14292,14 +14333,14 @@ function fcCalCardHtml() {
         if (diffs.length) {
           const avg = Math.round(diffs.reduce((x, y) => x + y, 0) / diffs.length);
           if (avg <= 5) good.push(`Prueba por sensación: tus estimados de FC fallaron por ${avg} lpm de promedio (≤5): tu sensación está calibrada.`);
-          else addBad(`Prueba por sensación: tus estimados de FC fallaron por ${avg} lpm de promedio.`, 'Sigue usando la alerta de FC en 145 y repite la prueba en 2 semanas.');
+          else addBad(`Prueba por sensación: tus estimados de FC fallaron por ${avg} lpm de promedio.`, `Sigue usando la alerta de FC en ${easyAlert} y repite la prueba en 2 semanas.`);
         }
         const blind = L.filter(z => z.hr > 0 && z.t - t0 <= 2400), seen = L.filter(z => z.hr > 0 && z.t - t0 > 2400);
         const z3p = arr => arr.length ? Math.round(arr.filter(z => z.hr >= 149).length / arr.length * 100) : null;
         const zb = z3p(blind), zs2 = z3p(seen);
         if (zb != null) {
           const line = `Z3 en los 40 min sin mirar el reloj: ${zb} %${zs2 != null ? ` (después, con el reloj: ${zs2} %)` : ''}.`;
-          if (zb <= 10) good.push(line + ' Por sensación te quedaste en Z2.'); else addBad(line, 'A ciegas subes a Z3: en los fáciles sigue la alerta de FC en 145.');
+          if (zb <= 10) good.push(line + ' Por sensación te quedaste en Z2.'); else addBad(line, `A ciegas subes a Z3: en los fáciles sigue la alerta de FC en ${easyAlert}.`);
         }
       }
 
@@ -14346,18 +14387,18 @@ function fcCalCardHtml() {
       if (quality && seg && seg.bandPct != null) {
         if (seg.bandPct >= 70) good.push(`${seg.bandPct} % del bloque en ${seg.bandLo}–${seg.bandHi} lpm (meta ≥70 %).`);
         else addBad(`Solo ${seg.bandPct} % del bloque en ${seg.bandLo}–${seg.bandHi} lpm (meta ≥70 %).`,
-          'Después del arranque, ritmo fijo de ~10:20–10:30/mi los primeros 4 min aunque la FC marque 158–164 (no perseguirla); baja el ritmo al ver 172.');
+          `Después del arranque, ritmo fijo los primeros 4 min aunque la FC marque ${seg.bandLo - 7}–${seg.bandLo - 1} (no perseguirla); baja el ritmo al ver ${seg.bandHi}.`);
         // 2026.11.20-9: arranque rápido y ritmo sostenido de más después del bloque (fallas repetidas del atleta).
         const wsg = a.workSegment;
         if (wsg.arranque && wsg.arranque.paceSecPerMi && wsg.arranque.paceSecPerMi < 715)
           addBad(`Arranque a ${fmtPace(wsg.arranque.paceSecPerMi)} (objetivo 12:00–12:30/mi).`, 'Los 2 min del arranque a 12:00–12:30 de verdad: el ritmo sostenido empieza después.');
         if (wsg.endSec != null && L && L.length) {
           let over = 0; const st5 = (L[1] && L[0]) ? Math.max(1, L[1].t - L[0].t) : 5;
-          for (const z of L.filter(z => z.t > wsg.endSec && z.t <= wsg.endSec + 600)) { if (z.hr >= 165 && z.cad >= 140) over += st5; else if (over > 0 && z.cad < 140) break; }
+          for (const z of L.filter(z => z.t > wsg.endSec && z.t <= wsg.endSec + 600)) { if (z.hr >= seg.bandLo && z.cad >= 140) over += st5; else if (over > 0 && z.cad < 140) break; }
           if (over >= 60) addBad(`Seguiste a ritmo sostenido ~${mmss(over)} después del fin del bloque.`, 'Cuando el reloj cambie de paso, se acabó la parte dura: tono y vibración activados y en la pantalla el tiempo que falta del paso.');
         }
-        if (seg.longestAboveLthrSec > 60) addBad(`Racha de ${seg.longestAboveLthrSec} s sobre 174 lpm (máximo 60 s).`, 'Baja el ritmo al ver 172, antes de pasar el umbral.');
-        else good.push(`Racha máxima sobre 174 lpm de ${seg.longestAboveLthrSec || 0} s (≤60 s).`);
+        if (seg.longestAboveLthrSec > 60) addBad(`Racha de ${seg.longestAboveLthrSec} s sobre ${lthrC} lpm (máximo 60 s).`, `Baja el ritmo al ver ${seg.bandHi}, antes de pasar el umbral.`);
+        else good.push(`Racha máxima sobre ${lthrC} lpm de ${seg.longestAboveLthrSec || 0} s (≤60 s).`);
       }
 
       // ── 2026.11.10-2: D1/D2 en el recorrido: milla 1 en 165–172, millas 2–5 con techo de 174, milla 6 hasta 180 ──
@@ -14419,17 +14460,17 @@ function fcCalCardHtml() {
 
       // ── Todas las sesiones: regla de cancelar, agua, síntomas, pantorrillas, respuestas ──
       const sleep = num(mf.sleepHours), rhr = num(mf.restingHR), hrv = num(mf.hrv);
-      if (sleep != null && sleep < 6) addBad(`Dormiste ${sleep} h (<6 h): la regla pide pasar a Z2 o cancelar la calidad.`, 'Protege ≥7 h la noche antes de una sesión de calidad.');
-      if (rhr != null && rhr >= 60) addBad(`FC de reposo ${rhr} (≥60): la regla pide pasar a Z2 o cancelar.`, 'Revisa sueño, hidratación y carga antes de volver a la calidad.');
-      if (hrv != null && hrv <= 34) addBad(`HRV de ${hrv} ms (≤34): la regla pide pasar a Z2 o cancelar.`, 'Revisa sueño, hidratación y carga antes de volver a la calidad.');
+      if (sleep != null && sleep < fcRule('sleepMin')) addBad(`Dormiste ${sleep} h (<${fcRule('sleepMin')} h): la regla pide pasar a Z2 o cancelar la calidad.`, 'Protege ≥7 h la noche antes de una sesión de calidad.');
+      if (rhr != null && rhr >= fcRule('rhrMax')) addBad(`FC de reposo ${rhr} (≥${fcRule('rhrMax')}): la regla pide pasar a Z2 o cancelar.`, 'Revisa sueño, hidratación y carga antes de volver a la calidad.');
+      if (hrv != null && hrv <= fcRule('hrvNightMin')) addBad(`HRV de ${hrv} ms (≤${fcRule('hrvNightMin')}): la regla pide pasar a Z2 o cancelar.`, 'Revisa sueño, hidratación y carga antes de volver a la calidad.');
       if (feels != null && feels > 90) addBad(`Sensación térmica de ${feels} °F (>90): la regla pide pasar a Z2 o cancelar.`, 'Mueve la sesión a una hora más fresca.');
-      if (hot && easyLike) fix.push(`Con ${feels} °F de sensación: alerta de FC en 145 y pasos cortos en las bajadas.`);
-      if (quality || key === 'long') {
+      if (hot && easyLike) fix.push(`Con ${feels} °F de sensación: alerta de FC en ${easyAlert} y pasos cortos en las bajadas.`);
+      if (quality || key === 'long' || key === 'lthr_test') {
         const wd = num(mf.ps_waterDuring);
         if (wd == null && String(mf.ps_waterDuring || '').trim()) fix.push('Anota las onzas que tomaste durante (por ejemplo, 12), no solo la bebida.');
         // 2026.11.20-8: regla del 23-nov — 8 oz o más durante, en sorbos (más cantidad le cae mal al atleta).
         if (wd != null && wd < fcRule('waterMinOz')) addBad(`Agua durante la sesión: ${wd} oz (regla: ${fcRule('waterMinOz')} oz o más).`, 'Sorbos de 2–3 oz: después del calentamiento, a mitad y al final del bloque.');
-        else if (wd != null) good.push(`Agua durante la sesión: ${wd} oz (regla: 8 oz o más, en sorbos).`);
+        else if (wd != null) good.push(`Agua durante la sesión: ${wd} oz (regla: ${fcRule('waterMinOz')} oz o más, en sorbos).`);
       }
       const dz = ans('ps_dizzy'), ch = ans('ps_chestPain'), hl = ans('ps_heavyLegs'), old = ans('ps_warnSymptoms');
       if ((dz && dz !== 'No') || (ch && ch !== 'No') || (old && !/^(ning|no\b|nada|sin)/i.test(old))) {
@@ -14627,7 +14668,7 @@ function fcCalCardHtml() {
     const FC_TX_EN = [
       [/^Nada fuera de las reglas en esta sesión\.?$/, 'Nothing outside the rules in this session.'],
       [/^(\S+) en Z3(?: y (\S+) en Z4–Z5)? \((\d+) % del tiempo sobre 148 lpm\)\. Un día (largo|fácil) se queda en Z2\.$/, (m, a, b, p, d) => `${a} in Z3${b ? ` and ${b} in Z4–Z5` : ''} (${p} % of the time above 148 bpm). A ${d === 'largo' ? 'long' : 'easy'} day stays in Z2.`],
-      [/^Pon la alerta del reloj en 145 \(con calor\); cuando suene, baja el ritmo o camina 20–30 s hasta ~135 y retoma\.$/, 'Set the watch alert at 145 (when hot); when it sounds, slow down or walk 20–30 s until ~135 and resume.'],
+      [/^Pon la alerta del reloj en (\d+) \(con calor\); cuando suene, baja el ritmo o camina 20–30 s hasta ~(\d+) y retoma\.$/, 'Set the watch alert at $1 (when hot); when it sounds, slow down or walk 20–30 s until ~$2 and resume.'],
       [/^Disciplina de zona: (\d+) % del tiempo en Z1–Z2 \(solo (\S+) sobre 148 lpm\)\.$/, 'Zone discipline: $1 % of the time in Z1–Z2 (only $2 above 148 bpm).'],
       [/^Milla 1 con FC (\d+) lpm: saliste más rápido de lo que pide la zona\.$/, 'Mile 1 at HR $1 bpm: you started faster than the zone allows.'],
       [/^Los primeros 10 min a ritmo fijo y suave, sin dejarte llevar por el ritmo promedio del reloj\.$/, 'First 10 min at a steady, easy pace, without chasing the watch\'s average pace.'],
@@ -14644,9 +14685,9 @@ function fcCalCardHtml() {
       [/^Revisa calor, hidratación, comida previa y la carga de los días anteriores\.$/, 'Check heat, hydration, pre-run food and the load of the previous days.'],
       [/^Prueba por sensación: tus estimados de FC fallaron por (\d+) lpm de promedio \(≤5\): tu sensación está calibrada\.$/, 'Feel test: your HR guesses were off by $1 bpm on average (≤5): your feel is calibrated.'],
       [/^Prueba por sensación: tus estimados de FC fallaron por (\d+) lpm de promedio\.$/, 'Feel test: your HR guesses were off by $1 bpm on average.'],
-      [/^Sigue usando la alerta de FC en 145 y repite la prueba en 2 semanas\.$/, 'Keep using the HR alert at 145 and repeat the test in 2 weeks.'],
+      [/^Sigue usando la alerta de FC en (\d+) y repite la prueba en 2 semanas\.$/, 'Keep using the HR alert at $1 and repeat the test in 2 weeks.'],
       [/^Z3 en los 40 min sin mirar el reloj: (\d+) %(?: \(después, con el reloj: (\d+) %\))?\.( Por sensación te quedaste en Z2\.)?$/, (m, a, b, c) => `Z3 in the 40 min without looking at the watch: ${a} %${b ? ` (afterwards, with the watch: ${b} %)` : ''}.${c ? ' By feel you stayed in Z2.' : ''}`],
-      [/^A ciegas subes a Z3: en los fáciles sigue la alerta de FC en 145\.$/, 'Running blind you drift into Z3: on easy runs keep the HR alert at 145.'],
+      [/^A ciegas subes a Z3: en los fáciles sigue la alerta de FC en (\d+)\.$/, 'Running blind you drift into Z3: on easy runs keep the HR alert at $1.'],
       [/^(\d+) de (\d+) repeticiones completadas\.$/, '$1 of $2 reps completed.'],
       [/^Solo (\d+) de (\d+) repeticiones detectadas\.$/, 'Only $1 of $2 reps detected.'],
       [/^Marca una vuelta por repetición \(usa el entrenamiento del reloj\)\.$/, 'Mark one lap per rep (use the watch workout).'],
@@ -14669,14 +14710,19 @@ function fcCalCardHtml() {
       [/^Trote final según la regla \((\d+) % caminando, FC promedio (\d+)\): caminar cuenta como cumplido\.$/, 'Cooldown per the rule ($1 % walking, average HR $2): walking counts as done.'],
       [/^Solo (\d+) % del bloque en (\d+)–(\d+) lpm \(meta ≥70 %\)\.$/, 'Only $1 % of the block at $2–$3 bpm (goal ≥70 %).'],
       [/^(\d+) % del bloque en (\d+)–(\d+) lpm \(meta ≥70 %\)\.$/, '$1 % of the block at $2–$3 bpm (goal ≥70 %).'],
-      [/^Después del arranque, ritmo fijo de ~10:20–10:30\/mi .+$/, 'After the opening, a fixed pace of ~10:20–10:30/mi for the first 4 min even if HR reads 158–164 (do not chase it); slow down when you see 172.'],
+      [/^Después del arranque, ritmo fijo los primeros 4 min aunque la FC marque (\d+)–(\d+) \(no perseguirla\); baja el ritmo al ver (\d+)\.$/, 'After the opening, a fixed pace for the first 4 min even if HR reads $1–$2 (do not chase it); slow down when you see $3.'],
       [/^Arranque a (.+) \(objetivo 12:00–12:30\/mi\)\.$/, 'Opening at $1 (target 12:00–12:30/mi).'],
       [/^Los 2 min del arranque a 12:00–12:30 de verdad: el ritmo sostenido empieza después\.$/, 'The 2-min opening truly at 12:00–12:30: the threshold pace starts after that.'],
       [/^Seguiste a ritmo sostenido ~(\S+) después del fin del bloque\.$/, 'You kept going at threshold pace ~$1 after the block ended.'],
       [/^Cuando el reloj cambie de paso, se acabó la parte dura: .+$/, 'When the watch changes step, the hard part is over: tone and vibration on, and the time left in the step on screen.'],
-      [/^Racha de (\d+) s sobre 174 lpm \(máximo 60 s\)\.$/, 'Streak of $1 s above 174 bpm (max 60 s).'],
-      [/^Baja el ritmo al ver 172, antes de pasar el umbral\.$/, 'Slow down when you see 172, before crossing the threshold.'],
-      [/^Racha máxima sobre 174 lpm de (\d+) s \(≤60 s\)\.$/, 'Longest streak above 174 bpm: $1 s (≤60 s).'],
+      [/^Prueba de umbral válida: (\d+) lpm \(FC media de los últimos 20 min\)\.$/, 'Valid threshold test: $1 bpm (average HR of the last 20 min).'],
+      [/^El umbral salió ([+-]?\d+) lpm contra el perfil \((\d+)\): aplícalo en Calibración y en el reloj el mismo día\.$/, 'The threshold came out $1 bpm vs the profile ($2): apply it in Calibration and on the watch the same day.'],
+      [/^Ritmo parejo en los 30 min \(CV ([\d.]+) %\)\.$/, 'Even pace over the 30 min (CV $1 %).'],
+      [/^Repite la prueba otro día con las condiciones del protocolo\.$/, 'Repeat the test another day under the protocol conditions.'],
+      [/^Repite la prueba de Z2 en plano, a ritmo fijo y sin parar\.$/, 'Repeat the Z2 test on flat ground, at a fixed pace and without stopping.'],
+      [/^Racha de (\d+) s sobre (\d+) lpm \(máximo 60 s\)\.$/, 'Streak of $1 s above $2 bpm (max 60 s).'],
+      [/^Baja el ritmo al ver (\d+), antes de pasar el umbral\.$/, 'Slow down when you see $1, before crossing the threshold.'],
+      [/^Racha máxima sobre (\d+) lpm de (\d+) s \(≤60 s\)\.$/, 'Longest streak above $1 bpm: $2 s (≤60 s).'],
       [/^Milla 1: solo (\d+) % en 165–172 lpm\.$/, 'Mile 1: only $1 % at 165–172 bpm.'],
       [/^Milla 1: (\d+) % en 165–172 lpm\.$/, 'Mile 1: $1 % at 165–172 bpm.'],
       [/^En la subida de la milla 1, ritmo por FC: si pasa de 172, acorta el paso\.$/, 'On the mile 1 climb, pace by HR: if it passes 172, shorten your stride.'],
@@ -14716,7 +14762,7 @@ function fcCalCardHtml() {
       [/^Revisa sueño, hidratación y carga antes de volver a la calidad\.$/, 'Check sleep, hydration and load before returning to quality.'],
       [/^Sensación térmica de (\d+) °F \(>90\): la regla pide pasar a Z2 o cancelar\.$/, 'Heat index of $1 °F (>90): the rule says switch to Z2 or cancel.'],
       [/^Mueve la sesión a una hora más fresca\.$/, 'Move the session to a cooler time.'],
-      [/^Con (\d+) °F de sensación: alerta de FC en 145 y pasos cortos en las bajadas\.$/, 'At a $1 °F heat index: HR alert at 145 and short steps on downhills.'],
+      [/^Con (\d+) °F de sensación: alerta de FC en (\d+) y pasos cortos en las bajadas\.$/, 'At a $1 °F heat index: HR alert at $2 and short steps on downhills.'],
       [/^Anota las onzas que tomaste durante \(por ejemplo, 12\), no solo la bebida\.$/, 'Log the ounces you drank during (for example, 12), not just the drink.'],
       [/^Agua durante la sesión: ([\d.]+) oz \(regla: (\d+) oz o más\)\.$/, 'Water during the session: $1 oz (rule: $2 oz or more).'],
       [/^Agua durante la sesión: ([\d.]+) oz \(regla: 8 oz o más, en sorbos\)\.$/, 'Water during the session: $1 oz (rule: 8 oz or more, in sips).'],
@@ -14873,7 +14919,7 @@ function fcCalCardHtml() {
         lines.push(`Work Block: ${secToMMSS(seg.workSec)} @ ${fmtPace(seg.main.paceSecPerMi)}, HR ${seg.main.avgHR} (laps ${seg.lapFrom + 1}-${seg.lapTo + 1}, ${seg.method === 'plan' ? 'matched to plan' : 'auto-detected'})`);
         if (seg.main.decoupling && seg.main.decoupling.valid) lines.push(`Aerobic Decoupling (work block): ${seg.main.decoupling.value.toFixed(1)}%`);
       } else if (a.decouplingValid && a.aerobicDecouplingPct != null) lines.push(`Aerobic Decoupling: ${a.aerobicDecouplingPct.toFixed(1)}%`);
-      lines.push(tpKind === 'march' ? 'Session Grade: N/A (marcha: ver los criterios de la marcha)' : `Session Grade: ${a.sessionGrade || ND}${a.scoredOn === 'work_block' ? ' (work block)' : a.scoredOn === 'reps' ? ' (reps)' : ''}`);
+      lines.push(tpKind === 'march' ? 'Session Grade: N/A (marcha: ver los criterios de la marcha)' : `Session Grade: ${a.sessionGrade || ND}${a.scoredOn === 'work_block' ? ' (work block)' : a.scoredOn === 'reps' ? ' (reps)' : a.scoredOn === 'test' ? ' (prueba de calibración: no se califica)' : ''}`);
       lines.push('```');
       lines.push('');
       
@@ -15056,6 +15102,25 @@ function fcCalCardHtml() {
       });
       lines.push('');
       if (seg) lines.push('> Sesión completa (incluye calentamiento, aceleraciones, pausas y trote final). La evaluación usa el bloque de trabajo de abajo.', '');
+      // 2026.12.21-1: resultado de la prueba de calibración en el informe.
+      if (tpKind === 'lthr_test' || tpKind === 'z2_test') {
+        const r = tpKind === 'lthr_test' ? fcLthrFromAct(t) : fcDriftFromAct(t);
+        const prof = state.profile?.lthr || 174;
+        lines.push('---', '', tpKind === 'lthr_test' ? '## Prueba de umbral (30 min, método de Friel)' : '## Prueba de Z2 por deriva (método de Uphill Athlete)', '');
+        if (r.err) lines.push(`**No se pudo leer:** ${r.err}`);
+        else if (tpKind === 'lthr_test') {
+          lines.push(`**Umbral (FC media de los últimos 20 min):** ${r.lthr} lpm · primeros 10 min ${r.first10} · los 30 min ${r.avg30} · ritmo de los 30 min ${fmtPace(r.paceSec)}`);
+          lines.push(`**Ventana:** ${r.how} · ritmo parejo CV ${r.cv.toFixed(1)} % (tramos de 5 min)`);
+          lines.push(`**Contra el perfil (${prof}):** ${r.lthr - prof >= 0 ? '+' : ''}${r.lthr - prof} lpm — ${Math.abs(r.lthr - prof) < 3 ? 'menos de 3 lpm: no se cambia' : 'se aplica en Calibración (y en el reloj el mismo día)'}`);
+          lines.push(`**Válida:** ${r.valid ? 'sí' : 'no'}`);
+        } else {
+          lines.push(`**Deriva (ritmo por latido, 1.ª contra 2.ª mitad):** ${r.dec.toFixed(1)} % · ${r.minutes} min · FC ${r.hr1} → ${r.hr2} · ritmo ${fmtPace(r.pace1)} → ${fmtPace(r.pace2)} · FC de arranque ${r.startHR}`);
+          lines.push(`**Lectura:** ${r.verdict}`);
+          lines.push(`**Ventana:** ${r.how} · **Válida:** ${r.valid ? 'sí' : 'no'}`);
+        }
+        if (r.warn && r.warn.length) r.warn.forEach(w => lines.push(`- ${w}`));
+        lines.push('', '> Las pruebas de calibración no se califican: la FC sube a propósito y no hay franja que cumplir.', '');
+      }
 
       // ── RECORRIDO D1/D2 (2026.11.09-3) ─────────────────────────────────
       if (a.courseSegment) {
@@ -16836,7 +16901,7 @@ function fcCalCardHtml() {
     // Without a visible version there is no way to tell a deploy that failed from one that
     // succeeded but is being served from cache. Shown in More → Settings and printed to the
     // console on every load.
-    const APP_BUILD = '2026.11.25-4';
+    const APP_BUILD = '2026.12.21-1';
     console.log('%cFitCoach Táctico build ' + APP_BUILD, 'font-weight:bold');
 
     // ── PWA: offline support via a real service worker file (sw.js) ──
