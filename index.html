@@ -1251,6 +1251,8 @@
     .dash-head { width:100%; display:flex; justify-content:space-between; align-items:center; gap:8px; background:transparent; border:none; border-bottom:1px solid var(--field-line); color:var(--coyote-text); font-family:var(--font-mono); font-size:11px; font-weight:600; letter-spacing:2px; text-transform:uppercase; padding:10px 2px 6px; margin:4px 0 8px; cursor:pointer; min-height:40px; text-align:left; }
     .dash-head:active { color:var(--coyote); }
     .dash-w.is-shut .dash-head { margin-bottom:2px; }
+    .dash-t { background:none; border:0; margin:0; padding:0; min-height:36px; color:inherit; font:inherit; letter-spacing:inherit; text-transform:inherit; text-align:left; cursor:pointer; }
+    .fc-chart-off { margin:8px 0; padding:12px; border:1px dashed var(--coyote-dim); font-size:13px; line-height:1.45; color:var(--paper); }
     .dash-chev { font-size:12px; color:var(--paper-dim); }
     .tcx-tools { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px; }
     .tcx-tools select { flex:1 1 45%; min-width:0; font-size:12px; padding:8px; }
@@ -8458,7 +8460,7 @@ function fcCalCardHtml() {
       if (!src) return '';
       const last = coinLastGet(), from = Math.min(last.p, p), fromMi = Math.min(last.mi, miles || 0);
       setTimeout(animateGritCoin, 30); // runs after render() has put this HTML in the page
-      return `<div class="grit-coin-wrap" onclick="flipGritCoin()" role="img" aria-label="GRIT 100 ${Math.round(p)}%" title="${es ? 'Toca para voltear la moneda' : 'Tap to flip the coin'}" data-target="${p.toFixed(2)}" data-miles="${(miles || 0).toFixed(2)}" data-from="${from.toFixed(2)}" data-frommi="${fromMi.toFixed(2)}">
+      return `<div class="grit-coin-wrap" onclick="flipGritCoin()" role="button" tabindex="0" id="grit-coin" aria-label="GRIT 100: ${f1(miles || 0)} / 100 mi, ${Math.round(p)}%. ${es ? 'Voltear la moneda' : 'Flip the coin'}" title="${es ? 'Toca para voltear la moneda' : 'Tap to flip the coin'}" data-target="${p.toFixed(2)}" data-miles="${(miles || 0).toFixed(2)}" data-from="${from.toFixed(2)}" data-frommi="${fromMi.toFixed(2)}">
         <div class="grit-coin">
           <img src="${src}" alt="" class="grit-coin-grey" draggable="false" decoding="sync">
           <img src="${src}" alt="" class="grit-coin-color" style="clip-path: inset(${(100 - from).toFixed(1)}% 0 0 0); -webkit-clip-path: inset(${(100 - from).toFixed(1)}% 0 0 0);" draggable="false" decoding="sync">
@@ -9081,7 +9083,7 @@ function fcCalCardHtml() {
           // 2026.11.04: every card can be collapsed to its name; the choice is remembered.
           const shut = dashCollapsed().has(k);
           return `<div class="dash-w${shut ? ' is-shut' : ''}" data-w="${k}">
-            <button type="button" class="dash-head" aria-expanded="${!shut}" onclick="dashCollapse('${k}')"><span>${esc(name(k))}</span><span class="dash-chev">${shut ? '▸' : '▾'}</span></button>
+            <div class="dash-head" data-fcrole="skip" onclick="dashCollapse('${k}')"><span><button type="button" class="dash-t" id="dash-t-${k}" aria-expanded="${!shut}">${esc(name(k))}</button></span><span class="dash-chev" aria-hidden="true">${shut ? '▸' : '▾'}</span></div>
             ${shut ? '' : `<div class="dash-body">${html}</div>`}
           </div>`;
         }
@@ -11274,7 +11276,7 @@ function fcCalCardHtml() {
       const k = 'wk-' + key;
       const shut = dashCollapsed().has(k);
       return `<div class="dash-w${shut ? ' is-shut' : ''}" data-w="${k}" style="margin-bottom:12px;">
-        <button type="button" class="dash-head" aria-expanded="${!shut}" onclick="dashCollapse('${k}')"><span>${esc(title)}</span><span class="dash-chev">${shut ? '▸' : '▾'}</span></button>
+        <div class="dash-head" data-fcrole="skip" onclick="dashCollapse('${k}')"><span><button type="button" class="dash-t" id="dash-t-${k}" aria-expanded="${!shut}">${esc(title)}</button></span><span class="dash-chev" aria-hidden="true">${shut ? '▸' : '▾'}</span></div>
         ${shut ? '' : `<div class="dash-body">${html}</div>`}
       </div>`;
     }
@@ -11441,9 +11443,9 @@ function fcCalCardHtml() {
       const linkedN = state.plan.filter(s => s.dateISO && s.linkedActivityId).length;
       return `
         <div class="card" style="margin-bottom:12px; border:1px solid var(--field-line);">
-          <div class="card-title" style="cursor:pointer; display:flex; justify-content:space-between; align-items:center; min-height:44px;" onclick="togglePlanManager()">
-            <span>${getLang() === 'es' ? 'GESTIONAR SESIONES' : 'MANAGE SESSIONS'} (${sorted.length})</span>
-            <span style="font-size:11px; color:var(--coyote);">${planManagerOpen ? '▲' : '▼'}</span>
+          <div class="card-title" style="cursor:pointer; display:flex; justify-content:space-between; align-items:center; min-height:44px;" data-fcrole="skip" onclick="togglePlanManager()">
+            <button type="button" class="dash-t" id="plan-manager-t" aria-expanded="${!!planManagerOpen}">${getLang() === 'es' ? 'GESTIONAR SESIONES' : 'MANAGE SESSIONS'} (${sorted.length})</button>
+            <span aria-hidden="true" style="font-size:11px; color:var(--coyote);">${planManagerOpen ? '▲' : '▼'}</span>
           </div>
           ${planManagerOpen ? `
             <p style="font-size:11px; color:var(--paper-dim); margin: 8px 0;">
@@ -11841,12 +11843,24 @@ function fcCalCardHtml() {
       const v = getComputedStyle(document.documentElement).getPropertyValue('--paper-dim').trim();
       return { tick: v || (sun ? '#4a4a3f' : '#c1c0b5'), grid: sun ? 'rgba(0,0,0,0.09)' : 'rgba(255,255,255,0.08)' };
     }
+    // 2026.12.26-1: si la librería de gráficas no cargó (sin conexión), se dice en lugar de dejar el hueco vacío.
+    function fcChartsMissing(ids) {
+      ids.forEach(id => {
+        const c = document.getElementById(id);
+        if (!c || c.style.display === 'none') return;
+        c.style.display = 'none';
+        const p = document.createElement('p');
+        p.className = 'fc-chart-off';
+        p.textContent = getLang() === 'es' ? 'La gráfica no cargó: hace falta conexión la primera vez. Conéctate y toca ↻. Tus datos están bien.' : 'The chart did not load: it needs a connection the first time. Connect and tap ↻. Your data is fine.';
+        c.after(p);
+      });
+    }
     let _weightChartInstance = null;
     let _bodyCircChartInstance = null;
 
     // Weight-toward-goal chart, drawn in the Body Measurements card (MORE tab).
     function initWeightChart() {
-      if (typeof Chart === 'undefined') return;
+      if (typeof Chart === 'undefined') { fcChartsMissing(['weightChart']); return; }
       const canvas = document.getElementById('weightChart');
       if (!canvas) return;
       const data = [...state.bodyMeasurements]
@@ -11887,7 +11901,7 @@ function fcCalCardHtml() {
     // visible, drawn in the Body Measurements card. Separate from weightChart since lb and
     // in/cm are different scales and weight already has its own goal-line chart.
     function initBodyCircChart() {
-      if (typeof Chart === 'undefined') return;
+      if (typeof Chart === 'undefined') { fcChartsMissing(['bodyCircChart']); return; }
       const canvas = document.getElementById('bodyCircChart');
       if (_bodyCircChartInstance) { _bodyCircChartInstance.destroy(); _bodyCircChartInstance = null; }
       if (!canvas) return;
@@ -11921,7 +11935,7 @@ function fcCalCardHtml() {
     // Called after DOM update when Stats > Charts tab is active. innerHTML does not execute
     // embedded <script> tags, so chart creation must happen here as a real function call.
     function initStatsCharts() {
-      if (typeof Chart === 'undefined') return; // CDN not loaded yet or blocked
+      if (typeof Chart === 'undefined') { fcChartsMissing(['paceChart', 'hrChart', 'vdotChart']); return; } // CDN not loaded yet or blocked
 
       const sorted = [...(state.tcxSessions || []).filter(a => !['march', 'bike'].includes(activityKind(a).key))].sort((a,b) => a.dateISO.localeCompare(b.dateISO));
       const paceData = sorted.filter(t => t.avgPaceSecPerMi > 0).slice(-15);
@@ -14564,7 +14578,7 @@ function fcCalCardHtml() {
         c.querySelectorAll('details:not([open])').forEach(d => d.remove());
         c.querySelectorAll('input, select, textarea').forEach(i => { const p = i.closest('label, .fc-cf, .form-group, .manual-field-row, .fc-row2'); if (p && p !== c) p.remove(); });
         c.querySelectorAll('.fc-q, .fc-chips, .fc-cond .fc-mini').forEach(x => x.remove());
-        c.querySelectorAll('button, input, select, textarea, svg, canvas, script, style, .fc-say, [aria-hidden="true"]').forEach(x => x.remove());
+        c.querySelectorAll('button:not(.dash-t), input, select, textarea, svg, canvas, script, style, .fc-say, [aria-hidden="true"]').forEach(x => x.remove());
         c.querySelectorAll('div, p, li, tr, h1, h2, h3, h4, label, summary, td').forEach(x => x.appendChild(document.createTextNode('. ')));
         parts.push(c.textContent);
       });
@@ -16792,6 +16806,7 @@ function fcCalCardHtml() {
           // 2026.11.09-4: los desplegables (details) y las tarjetas marcadas data-fcrole="skip" (tienen controles
           // adentro y su propio botón) no se convierten en botón: un botón con controles dentro confunde al lector.
           if (/^(BUTTON|A|INPUT|SELECT|TEXTAREA|SUMMARY|DETAILS)$/.test(el.tagName) || el.getAttribute('data-fcrole') === 'skip') return;
+          if (/^\s*event\.stopPropagation\(\);?\s*$/.test(el.getAttribute('onclick'))) return; // 2026.12.26-1: solo frena el toque, no es un botón
           if (!el.hasAttribute('role')) el.setAttribute('role', 'button');
           if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '0');
         });
@@ -16833,8 +16848,32 @@ function fcCalCardHtml() {
     // 2026.11.06: dialog focus management. While a dialog is open the page behind it is inert
     // (not focusable, hidden from screen readers); focus moves into the top dialog when it opens
     // and back to the main content when the last one closes.
+    // 2026.12.26-1: render() rehace toda la pantalla y el foco se perdía. Se recuerda el botón (no los campos de texto,
+    // para no abrir el teclado) y se le devuelve el foco; al cerrar una ventana, vuelve al botón que la abrió.
+    let _fcDialogOpener = null;
+    function fcFocusMark() {
+      const el = document.activeElement, app = document.getElementById('app');
+      if (!el || !app || el === app || !app.contains(el) || el.id === 'main-content') return null;
+      if (!el.matches('button, a, summary, [role="button"], input[type="checkbox"], input[type="radio"]')) return null;
+      const oc = el.getAttribute('onclick') || '', sel = el.tagName;
+      const same = Array.from(app.querySelectorAll(sel)).filter(x => (x.getAttribute('onclick') || '') === oc);
+      return { id: el.id, sel, oc, n: same.indexOf(el), txt: oc ? '' : el.textContent.trim() };
+    }
+    function fcFocusBack(m) {
+      if (!m) return false;
+      const app = document.getElementById('app');
+      let el = m.id ? document.getElementById(m.id) : null;
+      if (!el && (m.oc || m.txt)) {
+        const same = Array.from(app.querySelectorAll(m.sel)).filter(x => (x.getAttribute('onclick') || '') === m.oc);
+        el = same[m.n];
+        if (el && !m.oc && el.textContent.trim() !== m.txt) el = null;
+      }
+      if (!el || el.closest('[inert]')) return false;
+      el.focus({ preventScroll: true });
+      return document.activeElement === el;
+    }
     let _fcDialogKey = '';
-    function fcManageDialogs() {
+    function fcManageDialogs(mark) {
       try {
         const es = getLang() === 'es';
         const ov = document.querySelector('.detail-overlay');
@@ -16852,12 +16891,15 @@ function fcCalCardHtml() {
         if (key !== _fcDialogKey) {
           const wasOpen = _fcDialogKey.replace(/\|/g, '') !== '';
           _fcDialogKey = key;
+          if (open && !wasOpen) _fcDialogOpener = mark || null;
           if (open && !_focusAfterRender) {
             const f = top.querySelector('input:not([type=hidden]), button, select, textarea, [href], [tabindex]:not([tabindex="-1"])');
             if (f) f.focus({ preventScroll: true });
           } else if (!open && wasOpen) {
+            const back = fcFocusBack(_fcDialogOpener);
+            _fcDialogOpener = null;
             const m = document.getElementById('main-content');
-            if (m) m.focus({ preventScroll: true });
+            if (!back && m) m.focus({ preventScroll: true });
           }
         }
       } catch (e) { console.warn('dialog focus skipped:', e); }
@@ -16869,6 +16911,7 @@ function fcCalCardHtml() {
       const detailEl = document.querySelector('.detail-body');
       const savedMain = mainEl ? mainEl.scrollTop : 0;
       const savedDetail = detailEl ? detailEl.scrollTop : 0;
+      const focusMark = fcFocusMark();
       document.getElementById('app').innerHTML = renderAppShell();
       const newMain = document.querySelector('main');
       const newDetail = document.querySelector('.detail-body');
@@ -16878,7 +16921,8 @@ function fcCalCardHtml() {
       if (newDetail) newDetail.scrollTop = _scrollToTopNextRender ? 0 : savedDetail;
       _scrollToTopNextRender = false;
       enhanceA11y();
-      fcManageDialogs();
+      fcManageDialogs(focusMark);
+      if (!_focusAfterRender && (!document.activeElement || document.activeElement === document.body)) fcFocusBack(focusMark);
       // Charts live in <canvas> elements — must be initialized as real JS calls after
       // the DOM update, since innerHTML does not execute embedded <script> tags.
       if (currentView === 'stats' && statsTab === 'charts') {
@@ -16901,7 +16945,10 @@ function fcCalCardHtml() {
     // Without a visible version there is no way to tell a deploy that failed from one that
     // succeeded but is being served from cache. Shown in More → Settings and printed to the
     // console on every load.
-    const APP_BUILD = '2026.12.21-1';
+    // 2026.12.26-1: "Otra respuesta" ya no borra la opción elegida; ↻ solo toca lo de FitCoach (no FitCoach Pao);
+    // aviso y copia sin conexión de las gráficas y el PDF; sin botones dentro de botones; moneda GRIT con teclado;
+    // el foco vuelve al mismo botón al redibujar y al que abrió la ventana; la app puede girar en horizontal.
+    const APP_BUILD = '2026.12.26-1';
     console.log('%cFitCoach Táctico build ' + APP_BUILD, 'font-weight:bold');
 
     // ── PWA: offline support via a real service worker file (sw.js) ──
@@ -16953,11 +17000,13 @@ function fcCalCardHtml() {
       try {
         if ('serviceWorker' in navigator) {
           const regs = await navigator.serviceWorker.getRegistrations();
-          await Promise.all(regs.map(r => r.unregister()));
+          // 2026.12.26-1: solo lo de FitCoach. En el mismo dominio viven FitCoach Pao y otras apps.
+          const mine = new URL('./', location.href).href;
+          await Promise.all(regs.filter(r => r.scope === mine).map(r => r.unregister()));
         }
         if (window.caches) {
           const keys = await caches.keys();
-          await Promise.all(keys.map(k => caches.delete(k)));
+          await Promise.all(keys.filter(k => k.startsWith('fitcoach-v')).map(k => caches.delete(k)));
         }
       } catch (err) {
         console.warn('Cache clear failed:', err);
@@ -17696,7 +17745,7 @@ function fcCalCardHtml() {
     });
     document.querySelectorAll('[onclick]').forEach(function (e) {
       // 2026.11.09-4: no se marcan como botón los desplegables (details) ni las barras dentro de las gráficas.
-      if (/^(BUTTON|A|INPUT|SELECT|TEXTAREA|SUMMARY|DETAILS)$/.test(e.tagName) || e.getAttribute('role') || e.hasAttribute('data-fcrole')) return;
+      if (/^(BUTTON|A|INPUT|SELECT|TEXTAREA|SUMMARY|DETAILS)$/.test(e.tagName) || e.getAttribute('role') || e.hasAttribute('data-fcrole') || /^\s*event\.stopPropagation\(\);?\s*$/.test(e.getAttribute('onclick'))) return;
       e.setAttribute('role', 'button'); e.setAttribute('data-fcrole', '1'); if (e.tabIndex < 0) e.tabIndex = 0;
       e.addEventListener('keydown', function (ev) { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); e.click(); } });
     });
@@ -18293,7 +18342,18 @@ function fcCalCardHtml() {
         var act = (state.tcxSessions || []).find(function (a) { return a.id === tg.id; });
         if (!act) return;
         act.manualFields = act.manualFields || {};
-        act.manualFields[tg.field] = el.value;
+        var val = el.value;
+        // 2026.12.26-1: "Otra respuesta": si se escribe y luego se borra, vuelve la opción que estaba elegida.
+        if (/savePostCustom/.test(el.getAttribute('onblur') || '')) {
+          if (!el._fcChip) {
+            var chip = el.parentElement && el.parentElement.querySelector('.fc-ps-chip[aria-pressed="true"]');
+            el._fcChip = { b: chip, v: chip ? act.manualFields[tg.field] : '', css: chip ? chip.style.cssText : '' };
+          }
+          var k = el._fcChip, empty = !val.trim();
+          if (empty) val = k.v || '';
+          if (k.b) { k.b.setAttribute('aria-pressed', empty ? 'true' : 'false'); k.b.style.cssText = empty ? k.css : ''; }
+        }
+        act.manualFields[tg.field] = val;
         clearTimeout(timer); timer = setTimeout(function () { try { saveState(); } catch (e) {} }, 400);
       } catch (e) {}
     }, true);

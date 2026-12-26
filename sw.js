@@ -1,5 +1,5 @@
 // FitCoach Táctico — service worker
-// Build: 2026.11.20-6 (pairs with index.html APP_BUILD 2026.11.20-6)
+// Build: 2026.12.26-1 (pairs with index.html APP_BUILD 2026.12.26-1)
 //
 // WHY THIS FILE LOOKS LIKE THIS
 // A cache-first service worker is the standard PWA recipe and it is the wrong recipe for a
@@ -22,7 +22,22 @@
 // worker exists.
 
 const CACHE_PREFIX = 'fitcoach-v';
-const CACHE_VERSION = 'fitcoach-v2026.11.20-6';
+const CACHE_VERSION = 'fitcoach-v2026.12.26-1';
+// 2026.12.26-1: gráficas y PDF sin conexión. Las direcciones llevan versión fija, así que se bajan una sola vez.
+// El nombre no empieza con 'fitcoach-v' a propósito: ni una versión nueva ni el botón ↻ las borran.
+const LIB_CACHE = 'fitcoach-lib-1';
+const LIBS = [
+  'https://cdnjs.cloudflare.com/ajax/libs/Chart.js/3.9.1/chart.min.js',
+  'https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js'
+];
+async function getLib(url) {
+  const cache = await caches.open(LIB_CACHE);
+  const hit = await cache.match(url);
+  if (hit) return hit;
+  const res = await fetch(url, { mode: 'cors', credentials: 'omit' });
+  if (res.ok) await cache.put(url, res.clone());
+  return res;
+}
 const SHELL = ['./', './index.html', './manifest.json'];
 const HTML_KEY = './index.html';
 
@@ -31,6 +46,7 @@ self.addEventListener('install', (event) => {
     caches.open(CACHE_VERSION)
       // One at a time: a missing optional file must not abort the whole precache.
       .then((cache) => Promise.all(SHELL.map((u) => cache.add(u).catch((err) => console.warn('[sw] precache skipped:', u, err)))))
+      .then(() => Promise.all(LIBS.map((u) => getLib(u).catch((err) => console.warn('[sw] lib skipped:', u, err)))))
   );
 });
 
@@ -59,6 +75,7 @@ self.addEventListener('fetch', (event) => {
 
   // Only GET is cacheable; cross-origin requests (weather API, fonts) pass straight through.
   if (request.method !== 'GET') return;
+  if (LIBS.includes(request.url)) { event.respondWith(getLib(request.url)); return; }
   if (new URL(request.url).origin !== self.location.origin) return;
 
   if (isHTMLRequest(request)) {
