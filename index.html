@@ -2191,6 +2191,8 @@ const FC_RULES_DEFAULT = {
   calvesNoJumps:   { v: 2,   u: '/10', es: 'Pantorrillas en este valor o más: sin saltos ese día', g: 'Fuerza', en: 'Calves at or above this value: no jumps that day', ge: 'Strength' },
   thunderWaitMin:  { v: 30,  u: 'min', es: 'Truenos: esperar después del último', g: 'Cancelar', en: 'Thunder: wait after the last one', ge: 'Cancel' },
   weeklyRunMaxPct: { v: 10,  u: '%',   es: 'Aumento máximo del running semanal', g: 'Volumen', en: 'Maximum weekly running increase', ge: 'Volume' },
+  longRunMaxPct:   { v: 10,  u: '%',   es: 'Tope por sesión: ninguna carrera pasa a la más larga de los últimos 30 días en más de', g: 'Volumen', en: 'Per-session cap: no run exceeds the longest of the last 30 days by more than', ge: 'Volume' },
+  onPlanPctMin:    { v: 85,  u: '%',   es: 'Meta de sesiones cumplidas sin pasarte', g: 'Volumen', en: 'Goal for sessions done without overdoing', ge: 'Volume' },
   easyPctMin:      { v: 75,  u: '%',   es: 'Meta de tiempo fácil (Z1–Z2) por semana', g: 'Volumen', en: 'Easy time goal (Z1–Z2) per week', ge: 'Volume' }
 };
 function fcRule(k) {
@@ -2199,6 +2201,35 @@ function fcRule(k) {
   if (o && o[k] != null && isFinite(o[k])) return Number(o[k]);
   if (k === 'hrvBandLow' && Number(s.hrvBandLow) > 0) return Number(s.hrvBandLow);
   return FC_RULES_DEFAULT[k] ? FC_RULES_DEFAULT[k].v : null;
+}
+// 2026.12.27-1: rango de los fáciles y franja del ritmo sostenido desde el umbral del perfil (antes, números fijos del umbral 174).
+function fcEasyBand() {
+  const f = zoneFloors((state.profile && state.profile.lthr) || 174);
+  const hi = Math.min(f.z3 - 1, fcRule('easyAlertHR') + 3);
+  return { lo: Math.min(f.z2, hi - 5), hi, top: f.z3 - 1 };
+}
+// Techo de Z2 con el que se calculó una actividad (las de antes del 19-dic se hicieron con el umbral 174).
+function fcZ2TopOf(act) {
+  const z = act && act.analysis && act.analysis.timeInZones, L = z && z.lthr;
+  if (!L && act && act.dateISO < '2026-12-19') return 148;
+  return !L || L === (state.profile && state.profile.lthr) ? fcEasyBand().top : Math.round(L * ZONE_PCT.z3) - 1;
+}
+function fcTempoBand() {
+  const L = (state.profile && state.profile.lthr) || 174;
+  return { lo: zoneFloors(L).z4, hi: L - 2 };
+}
+// Carrera más larga de los 30 días antes de una fecha (sin contar marchas ni bicicleta).
+function fcLongest30(iso, exceptId) {
+  const cut = addDaysISO(iso, -30);
+  return (state.tcxSessions || []).filter(a => a.id !== exceptId && a.dateISO >= cut && a.dateISO <= iso
+    && !['march', 'bike'].includes(activityKind(a).key)).reduce((m, a) => Math.max(m, a.totalDistMi || 0), 0);
+}
+function fcSessionCap(iso, exceptId) {
+  const m = fcLongest30(iso, exceptId);
+  return m >= 2 ? { longest: m, cap: m * (1 + fcRule('longRunMaxPct') / 100) } : null;
+}
+function fcRaceHour(iso) {
+  return parseInt((state.settings && state.settings.raceHour) || (iso && iso <= '2026-12-13' ? 16 : 6), 10);
 }
 function fcRulesVersion() {
   const r = state.settings && state.settings.rules;
@@ -2421,7 +2452,7 @@ async function fcFetchWx() {
     // Calor a la hora de la carrera, si ya entra en el pronóstico de 16 días.
     const p = state.profile || {};
     if (p.raceDateISO && p.raceDateISO >= today && times.some(x => x.startsWith(p.raceDateISO))) {
-      const rh = parseInt(state.settings.raceHour || 16, 10), x = at(p.raceDateISO, rh);
+      const rh = fcRaceHour(p.raceDateISO), x = at(p.raceDateISO, rh);
       if (x) state.settings.raceWx = { dateISO: p.raceDateISO, hour: rh, tempF: x.t, rh: x.rh, hi: calcHeatIndex(x.t, x.rh), at: Date.now() };
     }
     saveState(); render();
@@ -2494,7 +2525,7 @@ function fcAssess() {
   if (q && en != null && en <= R('energyMin')) add('adjust', T(`Energía ${en}/10 antes de una calidad`, `Energy ${en}/10 before a quality session`), T(`regla: ≤${R('energyMin')} → considerar Z2`, `rule: ≤${R('energyMin')} → consider Z2`), T('Opción: Z2 hoy y la calidad otro día si el plan deja 48 h.', 'Option: Z2 today and the quality session another day if the plan leaves 48 h.'));
   if (calves != null && calves >= R('calvesNoJumps')) add('adjust', T(`Pantorrillas ${calves}/10`, `Calves ${calves}/10`), T(`regla: ≥${R('calvesNoJumps')} → sin saltos`, `rule: ≥${R('calvesNoJumps')} → no jumps`), T('Fuerza sin saltos hoy.', 'Strength without jumps today.'));
   if (i.legs === 'yes' && q) add('adjust', T('Piernas pesadas antes de una calidad', 'Heavy legs before a quality session'), T('señal de fatiga acumulada', 'sign of accumulated fatigue'), T('Si en las aceleraciones siguen pesadas, pasa a Z2.', 'If they still feel heavy in the strides, switch to Z2.'));
-  if (q && meal != null) { if (meal > 3 && i.snack !== 'yes') add('adjust', T(`Comiste hace ${meal} h y sin merienda`, `Last meal ${meal} h ago and no snack`), T('regla: merienda de 30–50 g de carbohidrato 1.5–2 h antes', 'rule: 30–50 g carbohydrate snack 1.5–2 h before'), T('Come ya un guineo o 2 galletas con miel si falta 1 h o más.', 'Eat a banana or 2 crackers with honey now if there is 1 h or more to go.')); else if (meal < 1) add('note', T(`Comiste hace ${meal} h`, `Last meal ${meal} h ago`), T('muy cerca; puede caer pesado', 'very close; it may sit heavy')); }
+  if (q && meal != null) { if (meal > 3 && i.snack !== 'yes') add('adjust', T(`Comiste hace ${meal} h y sin merienda`, `Last meal ${meal} h ago and no snack`), T('regla: merienda de 40–60 g de carbohidrato 1.5–2 h antes', 'rule: 40–60 g carbohydrate snack 1.5–2 h before'), T('Come ya un guineo o 2 galletas con miel si falta 1 h o más.', 'Eat a banana or 2 crackers with honey now if there is 1 h or more to go.')); else if (meal < 1) add('note', T(`Comiste hace ${meal} h`, `Last meal ${meal} h ago`), T('muy cerca; puede caer pesado', 'very close; it may sit heavy')); }
   if (st != null && st >= 4) add('note', T(`Estrés ${st}/5`, `Stress ${st}/5`), T('el estrés también cuenta como carga', 'stress also counts as load'));
   if (i.work === 'heavy' && q) add('note', T('Día pesado en el trabajo', 'Heavy day at work'), T('llegas con más fatiga de piernas', 'you arrive with more leg fatigue'));
   const fe = fcFeels(c);
@@ -2515,6 +2546,13 @@ function fcAssess() {
   else if (acwr && acwr.ratio > 1.3) add('note', T(`Carga aguda elevada (ACWR ${acwr.ratio})`, `Elevated acute load (ACWR ${acwr.ratio})`), T('entre 1.3 y 1.5', 'between 1.3 and 1.5'), T('Nada de opcional extra hoy.', 'No extra optional session today.'));
   const L = typeof getCurrentLoadStatus === 'function' ? getCurrentLoadStatus() : null;
   if (L && L.tsb <= -20) add('note', T(`Frescura (TSB) ${L.tsb}`, `Freshness (TSB) ${L.tsb}`), T('la más baja del mes fue −19.5', 'the lowest of the month was −19.5'));
+  // 2026.12.27-1: dos o más señales del cuerpo a la vez = descanso, no Z2.
+  const sig = [(hrv != null && hrv <= R('hrvNightMin')) || (h7 != null && h7 < R('hrvBandLow')), rhr != null && rhr >= R('rhrMax'), sl != null && sl < R('sleepMin')].filter(Boolean).length;
+  if (sig >= 2 && run) add('stop', T(`${sig} señales de cansancio a la vez`, `${sig} fatigue signs at once`), T('regla: con dos o más (HRV, FC en reposo, sueño), se descansa', 'rule: with two or more (HRV, resting HR, sleep), you rest'), null, true);
+  if (run && s && kind !== 'race') {
+    const cp = fcSessionCap(today), dm = parseFloat(s.dist);
+    if (cp && dm > cp.cap + 0.05) add('adjust', T(`${dm.toFixed(1)} mi pasa el tope por sesión (${cp.cap.toFixed(1)})`, `${dm.toFixed(1)} mi exceeds the per-session cap (${cp.cap.toFixed(1)})`), T(`tu carrera más larga en 30 días es ${cp.longest.toFixed(1)} mi`, `your longest run in 30 days is ${cp.longest.toFixed(1)} mi`), T(`Corta en ${cp.cap.toFixed(1)} mi.`, `Stop at ${cp.cap.toFixed(1)} mi.`));
+  }
   const has = l => F.some(f => f.lvl === l);
   const level = has('stop') ? 'stop' : has('wait') ? 'wait' : has('adjust') ? 'adjust' : 'go';
   const filled = ['hrv', 'rhr', 'sleep', 'energy'].filter(k => n(i[k]) != null).length;
@@ -2527,7 +2565,7 @@ function fcRecText(A) {
   const severe = A.F.some(f => f.lvl === 'stop' && f.sev);
   if (A.level === 'stop') {
     if (severe) return { head: T('No entrenes hoy', 'Do not train today'), body: T('Hay una regla de seguridad activa. Descansa; la sesión no es deuda. Si hay dolor de pecho, mareo o fiebre, evaluación médica.', 'A safety rule is active. Rest; the session is not owed. With chest pain, dizziness or fever, get a medical evaluation.') };
-    if (A.q) return { head: T('Cambia la calidad por Z2 (o descansa)', 'Swap the quality session for Z2 (or rest)'), body: T(`Fácil de ${mi ? Math.min(mi, 4).toFixed(1) : '3.0'} mi con FC 130–148 y alerta en ${fcRule('easyAlertHR')}. La calidad se mueve si el plan deja 48 h antes de la próxima; si no, se salta (no es deuda).`, `Easy ${mi ? Math.min(mi, 4).toFixed(1) : '3.0'} mi at HR 130–148 with the alert at ${fcRule('easyAlertHR')}. The quality session moves if the plan leaves 48 h before the next one; otherwise it is skipped (not owed).`) };
+    if (A.q) return { head: T('Cambia la calidad por Z2 (o descansa)', 'Swap the quality session for Z2 (or rest)'), body: T(`Fácil de ${mi ? Math.min(mi, 4).toFixed(1) : '3.0'} mi con FC ${fcEasyBand().lo}–${fcEasyBand().hi} y alerta en ${fcRule('easyAlertHR')}. La calidad se mueve si el plan deja 48 h antes de la próxima; si no, se salta (no es deuda).`, `Easy ${mi ? Math.min(mi, 4).toFixed(1) : '3.0'} mi at HR ${fcEasyBand().lo}–${fcEasyBand().hi} with the alert at ${fcRule('easyAlertHR')}. The quality session moves if the plan leaves 48 h before the next one; otherwise it is skipped (not owed).`) };
     return { head: T('Descansa o haz Z2 corta', 'Rest or do a short Z2'), body: T(`Máximo 30 min en Z2 con alerta en ${fcRule('easyAlertHR')}, o descanso. Las millas perdidas no son deuda.`, `At most 30 min in Z2 with the alert at ${fcRule('easyAlertHR')}, or rest. Missed miles are not owed.`) };
   }
   if (A.level === 'wait') return { head: T(`Espera ${fcRule('thunderWaitMin')} min después del último trueno`, `Wait ${fcRule('thunderWaitMin')} min after the last thunder`), body: T('Si la tormenta sigue, haz la sesión otro rato o mañana según las reglas de 48 h.', 'If the storm continues, do the session later or tomorrow following the 48 h rules.') };
@@ -2583,7 +2621,7 @@ function fcApplyZ2() {
   const c = fcDayCheck();
   const mi = A.q ? Math.min(parseFloat(A.s.dist) || 3, 4) : Math.min(parseFloat(A.s.dist) || 2.5, 2.5);
   const prefix = FC_DAY_PREFIX[parseISODateLocal(A.s.dateISO).getDay()];
-  const line = `${prefix}: carrera fácil ${mi.toFixed(1)} miles en Z2, FC 130 a 148, alerta en ${fcRule('easyAlertHR')} (cambio por el chequeo de condiciones)`;
+  const line = `${prefix}: carrera fácil ${mi.toFixed(1)} miles en Z2, FC ${fcEasyBand().lo} a ${fcEasyBand().hi}, alerta en ${fcRule('easyAlertHR')} (cambio por el chequeo de condiciones)`;
   if (!confirm('Se cambia la sesión de hoy por:\n' + line + '\n\nPuedes deshacerlo desde la misma tarjeta.')) return;
   c.prevLine = typeof fcSessionLineText === 'function' ? fcSessionLineText(A.s) : (A.s.notes || '');
   if (!importClaudePlan(line, A.s.dateISO, { silent: true })) { showToast('✕ No se pudo cambiar'); return; }
@@ -2719,7 +2757,7 @@ function fcPrefillFromCheck(act) {
 
 // ── 4. Fallas que se repiten ───────────────────────────────────────────────
 const FC_FAULT_CATS = [
-  ['fast', 'Hacer más de lo escrito / salir rápido', /arranque|saliste|más rápid|de más|primera repetici|seguiste a ritmo|milla 1 con fc/i, 'Doing more than written / starting fast'],
+  ['fast', 'Hacer más de lo escrito / salir rápido', /arranque|saliste|más rápid|de más|tope por sesión|primera repetici|seguiste a ritmo|milla 1 con fc/i, 'Doing more than written / starting fast'],
   ['z3', 'Z3 en los fáciles', /\bz3\b/i, 'Z3 on easy runs'],
   ['cool', 'Trote final fuera de la regla', /trote final/i, 'Cooldown outside the rule'],
   ['water', 'Agua durante bajo la regla', /agua/i, 'Water during below the rule'],
@@ -2741,14 +2779,32 @@ function fcFaultTally(days) {
       if (/^nada fuera/i.test(b)) return;
       const cat = FC_FAULT_CATS.find(c => c[2].test(b)); const key = cat ? cat[0] : 'otra:' + String(b).split(/[:(]/)[0].trim().slice(0, 40);
       if (seen.has(key)) return; seen.add(key);
-      const t = T[key] || (T[key] = { key, name: cat ? cat[1] : String(b).split(/[:(]/)[0].trim(), dates: [], last: '', fix: '' });
-      t.dates.push(a.dateISO); t.last = b;
+      const t = T[key] || (T[key] = { key, name: cat ? cat[1] : String(b).split(/[:(]/)[0].trim(), dates: [], ids: [], last: '', fix: '' });
+      t.dates.push(a.dateISO); t.ids.push(a.id); t.last = b;
       const i = fb.bad.indexOf(b); if (fb.fix && fb.fix[i]) t.fix = fb.fix[i];
     });
   });
   const out = Object.values(T).sort((a, b) => b.dates.length - a.dates.length || b.dates[b.dates.length - 1].localeCompare(a.dates[a.dates.length - 1]));
   _fcFaultCache = { sig, out };
   return out;
+}
+// 2026.12.27-1: sesiones cumplidas sin pasarse = sin salida rápida, sin Z3 en fáciles y con ≤15 % de distancia de más contra el plan.
+function fcOnPlan(days) {
+  const cut = addDaysISO(todayISO(), -(days || 45));
+  const over = new Set();
+  fcFaultTally(days || 45).filter(f => ['fast', 'z3'].includes(f.key)).forEach(f => f.ids.forEach(i => over.add(i)));
+  const acts = (state.tcxSessions || []).filter(a => a.dateISO >= cut && ['easy', 'long', 'tempo', 'intervals', 'hills', 'course'].includes(activityKind(a).key));
+  acts.forEach(a => {
+    const p = a.linkedPlanDay ? state.plan.find(x => x.day === a.linkedPlanDay) : null, d = p ? parseFloat(p.dist) : 0;
+    if (d > 0 && a.totalDistMi > d * 1.15 + 0.1) over.add(a.id);
+  });
+  const n = acts.length, ok = acts.filter(a => !over.has(a.id)).length;
+  return { n, ok, pct: n ? Math.round(ok / n * 100) : null };
+}
+function fcOnPlanHtml(es) {
+  const o = fcOnPlan(45); if (!o.n) return '';
+  const g = fcRule('onPlanPctMin'), good = o.pct >= g;
+  return `<p class="fc-onplan"><b style="color:${good ? 'var(--olive-bright)' : 'var(--signal-amber)'}">${o.pct} %</b> ${es ? `de tus sesiones cumplidas sin pasarte (${o.ok} de ${o.n} en 45 días). Meta: ${g} % o más.` : `of your sessions done without overdoing (${o.ok} of ${o.n} in 45 days). Goal: ${g} % or more.`}</p>`;
 }
 function fcFaultsCardHtml() {
   const L = fcFaultTally(45);
@@ -2758,6 +2814,7 @@ function fcFaultsCardHtml() {
   const nm = f => { const c = !es && FC_FAULT_CATS.find(x => x[0] === f.key); return c ? c[3] : (typeof fcTx === 'function' ? fcTx(f.name) : f.name); };
   const top = L[0];
   return `<div class="card">
+    ${fcOnPlanHtml(es)}
     ${top.dates.length >= 3 ? `<div class="fc-fault-top"><b>${es ? 'Atácala primero' : 'Tackle it first'}:</b> ${esc(nm(top))} (${top.dates.length} ${es ? 'veces' : 'times'}). ${top.fix ? esc(typeof fcTx === 'function' ? fcTx(top.fix) : top.fix) : ''}</div>` : ''}
     <table class="fc-ft"><thead><tr><th>${es ? 'Falla' : 'Fault'}</th><th>${es ? 'Veces' : 'Times'}</th><th>${es ? 'Cuándo' : 'When'}</th></tr></thead><tbody>
     ${L.slice(0, 7).map(f => `<tr class="${f.dates.length >= 3 ? 'hot' : ''}"><td>${esc(nm(f))}</td><td>${f.dates.length}</td><td>${f.dates.slice(-4).map(fmt).join(', ')}</td></tr>`).join('')}
@@ -2773,7 +2830,7 @@ function fcRaceHeatPct(raceDateISO, flatPredSec, raceM) {
   const miles = (raceM || 10000) / 1609.34, pace = flatPredSec > 0 ? flatPredSec / miles : 540;
   const pctFromHI = hi => { const a = heatAdjustmentFromIndex(hi); return a && a.paceAddSec != null ? a.paceAddSec / pace : 0.06; };
   if (rw && rw.dateISO === raceDateISO && rw.hi != null) return { pct: Math.max(0.005, pctFromHI(rw.hi)), src: `pronóstico: índice ${rw.hi} °F a las ${rw.hour}:00` };
-  const hr = parseInt(state.settings && state.settings.raceHour || 16, 10);
+  const hr = fcRaceHour(raceDateISO);
   if (hr >= 11 && hr <= 17) return { pct: Math.max(month, 12 / pace), src: `estimado para la tarde (${hr}:00); se cambia por el pronóstico cuando falten ≤16 días` };
   return { pct: month, src: 'promedio del mes' };
 }
@@ -2783,7 +2840,7 @@ function fcValidateBlock(text) {
   const W = [];
   const lines = String(text || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
   const dayRe = /^\s*(lun|mar|mi[eé]|jue|vie|s[aá]b|dom)\b/i;
-  const seen = {}; let runMi = 0;
+  const seen = {}; let runMi = 0, maxMi = 0, maxDay = '';
   const bad = ['marcha', 'martes', 'enfriamiento', 'viento', 'abdomen', 'montaña', 'resto', 'recovery', 'longitud'];
   lines.forEach(raw => {
     const m = dayRe.exec(raw); if (!m) return;
@@ -2800,8 +2857,10 @@ function fcValidateBlock(text) {
     if (isRun && !dm) W.push(`"${m[1]}": falta la distancia como "X.X miles".`);
     if (dm && /10k/.test(body) && body.indexOf('10k') < body.indexOf(dm[0])) W.push(`"${m[1]}": "10K" va antes de la distancia; el importador puede leer 10.`);
     if (!/descanso|cruzado|f[aá]cil|tempo|intervalos|largas/.test(body)) W.push(`"${m[1]}": no tiene tipo (fácil, tempo, intervalos, largas, descanso o cruzado).`);
-    if (isRun && dm) runMi += parseFloat(dm[1]);
+    if (isRun && dm) { const d1 = parseFloat(dm[1]); runMi += d1; if (d1 > maxMi) { maxMi = d1; maxDay = m[1]; } }
   });
+  const cp = fcSessionCap(todayISO());
+  if (cp && maxMi > cp.cap + 0.05) W.push(`"${maxDay}": ${maxMi.toFixed(1)} mi pasa el tope por sesión de ${cp.cap.toFixed(1)} (tu más larga en 30 días: ${cp.longest.toFixed(1)}).`);
   // Regla del 10 % contra la última semana completa de running.
   const sun = fcSundayISO(), prevSun = addDaysISO(sun, -7);
   const prev = (state.tcxSessions || []).filter(a => a.dateISO >= prevSun && a.dateISO < sun && (typeof activityKind !== 'function' || activityKind(a).key !== 'march')).reduce((x, a) => x + (a.totalDistMi || 0), 0);
@@ -3011,8 +3070,8 @@ function fcAutoFillActivity(act) {
 // ── 3. Calibración del umbral y de la Z2 ───────────────────────────────────
 const FC_CAL = {
   raceISO: '2026-12-13',
-  lthrISO: '2026-12-19', lthrDay: 'sábado 19-dic',
-  z2ISO: '2026-12-22', z2Day: 'martes 22-dic',
+  lthrISO: '2026-12-19', lthrDay: 'hecha el 19-dic-2026: 183',
+  z2ISO: '2027-01-05', z2Day: 'martes 5-ene (propuesta)',
   nextLthr: 'semana del 1 al 7 de febrero de 2027', nextZ2: '3–4 días después de esa prueba'
 };
 function fcCalActs() {
@@ -3128,7 +3187,7 @@ function fcCalGuideHtml(es, f, lthr) {
     <div class="fc-cal-steps">
       <div class="fc-rl-g">Cómo hacer la calibración, paso a paso</div>
       <p class="fc-mini">Son dos pruebas en días distintos. Primero el umbral (te da todas las zonas) y 3 días después la Z2 (afina el techo de la zona fácil). Cada paso dice qué hacer y cómo saber que salió bien.</p>
-      <div class="fc-cal-ph">A · La semana antes (14–18 dic)</div>
+      <div class="fc-cal-ph">A · Los días antes</div>
       <ol class="fc-cal-l">
         <li>Solo carreras fáciles de 30–40 min en Z1–Z2, o descanso. Nada de calidad ni fuerza de piernas.</li>
         <li>Revisa cada mañana HRV y FC en reposo. Para hacer la prueba: HRV dentro de tu banda y FC en reposo ≤57.</li>
@@ -3143,9 +3202,9 @@ function fcCalGuideHtml(es, f, lthr) {
       </ol>
       <div class="fc-cal-ph">C · Prueba 1, umbral · ${esc(FC_CAL.lthrDay)}, al amanecer (~60 min)</div>
       <ol class="fc-cal-l">
-        <li><b>Al levantarte:</b> 12–16 oz de agua. 60–90 min antes, 30–50 g de carbohidrato (un guineo, o 2 galletas con miel). Sin cafeína.</li>
+        <li><b>Al levantarte:</b> 12–16 oz de agua. 60–90 min antes, 40–60 g de carbohidrato (un guineo, o 2 galletas con miel). Sin cafeína.</li>
         <li><b>Antes de salir:</b> llena la tarjeta Condiciones de hoy. Si sale en rojo, o la sensación térmica pasa de 78 °F, no la hagas: muévela.</li>
-        <li><b>Calentamiento, 15 min:</b> trote en Z2 (130–148); en los últimos 3 min sube poco a poco hasta ~150.</li>
+        <li><b>Calentamiento, 15 min:</b> trote en Z2 (${f.z2}–${f.z3 - 1}); en los últimos 3 min sube poco a poco hasta ~${f.z3 - 1}.</li>
         <li><b>4 aceleraciones de 20 s:</b> rápidas y sueltas, 60 s caminando entre cada una. Después, 2 min caminando.</li>
         <li><b>Aprieta VUELTA y empieza los 30 min.</b> Es el esfuerzo más fuerte que puedas sostener parejo los 30 min, como una carrera de 30 min.</li>
         <li><b>Minutos 0–5:</b> esfuerzo 7–8 de 10. Si ves menos de 9:50/mi en los primeros 3 min, frena: salir rápido es tu falla número uno. Guía [E]: 10:00–10:20/mi.</li>
@@ -3155,7 +3214,7 @@ function fcCalGuideHtml(es, f, lthr) {
         <li><b>Sin parar en ningún momento.</b> Más de 30 s detenido o caminando = la prueba no vale.</li>
         <li><b>Final:</b> 3 min caminando; trote muy suave solo si la FC está en ${cj} o menos; si no, camina 7–10 min.</li>
         <li><b>Al llegar:</b> sube el TCX, contesta la sensación térmica y la banda usada, y escoge la actividad en "Leer la prueba 1".</li>
-        <li><b>Cómo leerlo:</b> umbral = FC media de los últimos 20 min. Si queda a menos de 3 lpm de ${lthr}, no se cambia nada. Si la app dice "no vale", repítela otro día; no apliques el número. Qué esperar [H]: tu 5K del 4-oct (31:06) se corrió a 185 de media y conversas a 160–165, así que el umbral puede salir por encima de 174.</li>
+        <li><b>Cómo leerlo:</b> umbral = FC media de los últimos 20 min. Si queda a menos de 3 lpm de ${lthr}, no se cambia nada. Si la app dice "no vale", repítela otro día; no apliques el número. Última prueba: 183 el 19-dic-2026.</li>
         <li><b>Si aplicas el umbral nuevo:</b> cámbialo también en el reloj ese mismo día. Las 24 h siguientes, solo fácil o descanso.</li>
       </ol>
       <div class="fc-cal-ph">D · Prueba 2, Z2 por deriva · ${esc(FC_CAL.z2Day)}, al amanecer (~85 min)</div>
@@ -3181,7 +3240,7 @@ function fcCalGuideHtml(es, f, lthr) {
     <div class="fc-cal-steps">
       <div class="fc-rl-g">How to run the calibration, step by step</div>
       <p class="fc-mini">Two tests on different days. First the threshold (it sets every zone), then 3 days later Z2 (it fine-tunes the ceiling of the easy zone). Each step says what to do and how to tell it went right.</p>
-      <div class="fc-cal-ph">A · The week before (Dec 14–18)</div>
+      <div class="fc-cal-ph">A · The days before</div>
       <ol class="fc-cal-l">
         <li>Only easy runs of 30–40 min in Z1–Z2, or rest. No quality work and no leg strength.</li>
         <li>Check HRV and resting HR every morning. To run the test: HRV inside your band and resting HR ≤57.</li>
@@ -3194,11 +3253,11 @@ function fcCalGuideHtml(es, f, lthr) {
         <li>Lay out clothes and shoes: Rebel for the threshold test, Novablast for Z2. The same pair every time you repeat it.</li>
         <li>Sleep 7 h or more. With less than 6 h, move the test 24–48 h.</li>
       </ol>
-      <div class="fc-cal-ph">C · Test 1, threshold · Saturday Dec 19, at dawn (~60 min)</div>
+      <div class="fc-cal-ph">C · Test 1, threshold · done Dec 19, 2026: 183, at dawn (~60 min)</div>
       <ol class="fc-cal-l">
-        <li><b>When you wake up:</b> 12–16 oz of water. 60–90 min before, 30–50 g of carbohydrate (a banana, or 2 crackers with honey). No caffeine.</li>
+        <li><b>When you wake up:</b> 12–16 oz of water. 60–90 min before, 40–60 g of carbohydrate (a banana, or 2 crackers with honey). No caffeine.</li>
         <li><b>Before you go:</b> fill in Today's conditions. If it comes out red, or the heat index is above 78 °F, don't do it: move it.</li>
-        <li><b>Warm-up, 15 min:</b> jog in Z2 (130–148); in the last 3 min build gradually to ~150.</li>
+        <li><b>Warm-up, 15 min:</b> jog in Z2 (${f.z2}–${f.z3 - 1}); in the last 3 min build gradually to ~${f.z3 - 1}.</li>
         <li><b>4 strides of 20 s:</b> fast and relaxed, 60 s walking between them. Then walk 2 min.</li>
         <li><b>Press LAP and start the 30 min.</b> It is the hardest effort you can hold evenly for 30 min, like a 30-min race.</li>
         <li><b>Minutes 0–5:</b> effort 7–8 out of 10. If you see faster than 9:50/mi in the first 3 min, ease off: going out fast is your number-one fault. Guide [E]: 10:00–10:20/mi.</li>
@@ -3208,10 +3267,10 @@ function fcCalGuideHtml(es, f, lthr) {
         <li><b>Never stop.</b> More than 30 s stopped or walking = the test is not valid.</li>
         <li><b>Cooldown:</b> walk 3 min; very easy jog only if HR is at ${cj} or lower; otherwise walk 7–10 min.</li>
         <li><b>Back home:</b> upload the TCX, answer the heat index and strap used, and pick the activity under "Read test 1".</li>
-        <li><b>How to read it:</b> threshold = average HR of the last 20 min. If it is within 3 bpm of ${lthr}, change nothing. If the app says "not valid", repeat it another day; don't apply the number. What to expect [H]: your Oct 4 5K (31:06) was run at an average of 185 and you can talk at 160–165, so the threshold may come out above 174.</li>
+        <li><b>How to read it:</b> threshold = average HR of the last 20 min. If it is within 3 bpm of ${lthr}, change nothing. If the app says "not valid", repeat it another day; don't apply the number. Last test: 183 on Dec 19, 2026.</li>
         <li><b>If you apply the new threshold:</b> change it on the watch the same day. For the next 24 h, only easy running or rest.</li>
       </ol>
-      <div class="fc-cal-ph">D · Test 2, Z2 by drift · Tuesday Dec 22, at dawn (~85 min)</div>
+      <div class="fc-cal-ph">D · Test 2, Z2 by drift · Tuesday Jan 5 (proposed), at dawn (~85 min)</div>
       <ol class="fc-cal-l">
         <li><b>With the new threshold already set</b> in the app and on the watch. Rest or one short easy run in the 2 days before.</li>
         <li><b>Pick the starting HR:</b> your current Z2 ceiling (today ${top}); the first time, 3 bpm below it (${top - 3}).</li>
@@ -3256,35 +3315,31 @@ function fcCalCardHtml() {
   const lastCal = ((state.settings.rules || {}).log || []).find(x => /umbral|Z2/.test(x.key));
   const keyEn = k => es ? k : String(k).replace('umbral (LTHR)', 'threshold (LTHR)').replace('techo de Z2', 'Z2 ceiling');
   const head = es
-    ? `<p><b>Hoy:</b> umbral ${lthr} lpm · ${zoneRow(lthr)}${p.zoneBounds ? ' (límites a mano en el perfil)' : ''}. Z2 validada el 27-oct con 30 min a ritmo fijo (deriva 0.1 %).${lastCal ? ` Último cambio: ${esc(lastCal.dateISO)} (${esc(lastCal.key)} ${lastCal.from} → ${lastCal.to}).` : ''}</p>
-    <p class="fc-cal-rule">Regla del plan: <b>nada de calibrar ni cambiar zonas antes del 10K del 13-dic.</b> Una prueba de 30 min a fondo es una sesión de calidad que no está en el plan, y cambiar las zonas a 3 semanas de la carrera mueve todas las referencias del bloque.</p>`
-    : `<p><b>Today:</b> threshold ${lthr} bpm · ${zoneRow(lthr)}${p.zoneBounds ? ' (manual limits in the profile)' : ''}. Z2 validated on Oct 27 with 30 min at a fixed pace (0.1 % drift).${lastCal ? ` Last change: ${esc(lastCal.dateISO)} (${esc(keyEn(lastCal.key))} ${lastCal.from} → ${lastCal.to}).` : ''}</p>
-    <p class="fc-cal-rule">Plan rule: <b>no calibration and no zone changes before the Dec 13 10K.</b> An all-out 30-min test is a quality session that is not in the plan, and changing zones 3 weeks from the race moves every reference in the block.</p>`;
+    ? `<p><b>Hoy:</b> umbral ${lthr} lpm · ${zoneRow(lthr)}${p.zoneBounds ? ' (límites a mano en el perfil)' : ''}. La prueba de Z2 con el umbral nuevo sigue pendiente.${lastCal ? ` Último cambio: ${esc(lastCal.dateISO)} (${esc(lastCal.key)} ${lastCal.from} → ${lastCal.to}).` : ''}</p>
+    <p class="fc-cal-rule">Regla del plan: <b>la alerta de los fáciles sigue en ${fcRule('easyAlertHR')} hasta hacer la prueba de Z2.</b> No la hagas con cansancio (HRV baja, FC en reposo de 60 o más) ni a menos de 48 h de una sesión de calidad.</p>`
+    : `<p><b>Today:</b> threshold ${lthr} bpm · ${zoneRow(lthr)}${p.zoneBounds ? ' (manual limits in the profile)' : ''}. The Z2 test with the new threshold is still pending.${lastCal ? ` Last change: ${esc(lastCal.dateISO)} (${esc(keyEn(lastCal.key))} ${lastCal.from} → ${lastCal.to}).` : ''}</p>
+    <p class="fc-cal-rule">Plan rule: <b>the easy-run alert stays at ${fcRule('easyAlertHR')} until the Z2 test is done.</b> Do not run it while fatigued (low HRV, resting HR of 60 or more) or within 48 h of a quality session.</p>`;
   const calTable = es ? `<details><summary>Calendario recomendado</summary>
     <table class="fc-ft"><thead><tr><th>Cuándo</th><th>Qué</th><th>Por qué ese día</th></tr></thead><tbody>
-      <tr><td>14–18 dic</td><td>Solo fáciles en Z1–Z2 (30–40 min) o descanso</td><td>Recuperar del 10K; la HRV y la FC en reposo vuelven a su banda en 3–5 días</td></tr>
-      <tr><td><b>${FC_CAL.lthrDay}</b>, 5:15–6:30 am</td><td><b>Prueba 1: umbral (30 min)</b></td><td>6 días después de la carrera, ≥72 h sin calidad, día libre, amanecer fresco</td></tr>
-      <tr><td>20–21 dic</td><td>Descanso y una fácil corta</td><td>48 h antes de la prueba 2</td></tr>
+      <tr><td><b>${FC_CAL.lthrDay}</b></td><td><b>Prueba 1: umbral (30 min)</b></td><td>Se repite en la fecha de abajo</td></tr>
       <tr><td><b>${FC_CAL.z2Day}</b>, 5:15–7:00 am</td><td><b>Prueba 2: Z2 por deriva (60 min)</b></td><td>Martes libre; se hace con el umbral nuevo ya puesto</td></tr>
       <tr><td>${FC_CAL.nextLthr}</td><td>Repetir las dos (umbral primero, Z2 ${FC_CAL.nextZ2})</td><td>Cada 6–8 semanas de entrenamiento</td></tr>
     </tbody></table>
-    <p class="fc-mini"><b>Repite antes de tiempo si:</b> (a) en 3 fáciles con clima parecido la FC baja ≥5 lpm al mismo ritmo; (b) 3 fáciles seguidas con desacople &lt;3 %; (c) en el ritmo sostenido la franja 165–172 se siente ≤6/10 dos veces; (d) volviste de ≥2 semanas sin entrenar o de una enfermedad (primero 1 semana normal); (e) cambiaste de banda o de reloj.</p></details>`
+    <p class="fc-mini"><b>Repite antes de tiempo si:</b> (a) en 3 fáciles con clima parecido la FC baja ≥5 lpm al mismo ritmo; (b) 3 fáciles seguidas con desacople &lt;3 %; (c) en el ritmo sostenido la franja ${fcTempoBand().lo}–${fcTempoBand().hi} se siente ≤6/10 dos veces; (d) volviste de ≥2 semanas sin entrenar o de una enfermedad (primero 1 semana normal); (e) cambiaste de banda o de reloj.</p></details>`
     : `<details><summary>Recommended calendar</summary>
     <table class="fc-ft"><thead><tr><th>When</th><th>What</th><th>Why that day</th></tr></thead><tbody>
-      <tr><td>Dec 14–18</td><td>Only easy Z1–Z2 runs (30–40 min) or rest</td><td>Recover from the 10K; HRV and resting HR return to their band in 3–5 days</td></tr>
-      <tr><td><b>Sat Dec 19</b>, 5:15–6:30 am</td><td><b>Test 1: threshold (30 min)</b></td><td>6 days after the race, ≥72 h without quality, day off, cool dawn</td></tr>
-      <tr><td>Dec 20–21</td><td>Rest and one short easy run</td><td>48 h before test 2</td></tr>
-      <tr><td><b>Tue Dec 22</b>, 5:15–7:00 am</td><td><b>Test 2: Z2 by drift (60 min)</b></td><td>Free Tuesday; done with the new threshold already set</td></tr>
+      <tr><td><b>Done Dec 19, 2026: 183</b></td><td><b>Test 1: threshold (30 min)</b></td><td>Repeat on the date below</td></tr>
+      <tr><td><b>Tue Jan 5 (proposed)</b>, 5:15–7:00 am</td><td><b>Test 2: Z2 by drift (60 min)</b></td><td>Free Tuesday; done with the new threshold already set</td></tr>
       <tr><td>Week of Feb 1–7, 2027</td><td>Repeat both (threshold first, Z2 3–4 days later)</td><td>Every 6–8 weeks of training</td></tr>
     </tbody></table>
-    <p class="fc-mini"><b>Repeat early if:</b> (a) in 3 easy runs in similar weather HR drops ≥5 bpm at the same pace; (b) 3 easy runs in a row with decoupling &lt;3 %; (c) at threshold pace the 165–172 band feels ≤6/10 twice; (d) you come back from ≥2 weeks off or an illness (first 1 normal week); (e) you changed strap or watch.</p></details>`;
+    <p class="fc-mini"><b>Repeat early if:</b> (a) in 3 easy runs in similar weather HR drops ≥5 bpm at the same pace; (b) 3 easy runs in a row with decoupling &lt;3 %; (c) at threshold pace the ${fcTempoBand().lo}–${fcTempoBand().hi} band feels ≤6/10 twice; (d) you come back from ≥2 weeks off or an illness (first 1 normal week); (e) you changed strap or watch.</p></details>`;
   const conds = es ? `<details><summary>Condiciones que valen para las dos pruebas</summary><ul class="fc-cal-l">
       <li><b>Hora:</b> al amanecer (5:15–6:30 am), sensación térmica ≤75 °F. Con más de 78 °F la FC sale alta: muévela de día. Anota la sensación térmica.</li>
       <li><b>Lugar:</b> plano y sin tráfico: parque de softball (vueltas de 0.20 mi) o el falso plano. Nunca en el recorrido ni en ida y vuelta con cuesta.</li>
       <li><b>Banda:</b> HRM 600 mojada, ajustada; la misma en todas las pruebas. Reloj con la detección automática del umbral <b>apagada</b>.</li>
       <li><b>Zapatos:</b> los mismos cada vez (Rebel para el umbral, Novablast para la Z2).</li>
       <li><b>Cuerpo:</b> sueño ≥7 h, HRV dentro de su banda, FC en reposo ≤57, sin dolor, energía ≥7. Si una falla, pospón 24–48 h. Usa la tarjeta Condiciones de hoy.</li>
-      <li><b>Comida y cafeína:</b> igual cada vez. Sin cafeína antes (tu Celsius es a las 9 am). Umbral: 30–50 g de carbohidrato 60–90 min antes. Z2: agua y lo mismo de siempre.</li>
+      <li><b>Comida y cafeína:</b> igual cada vez. Sin cafeína antes (tu Celsius es a las 9 am). Umbral: 40–60 g de carbohidrato 60–90 min antes. Z2: agua y lo mismo de siempre.</li>
       <li><b>Agua:</b> 12–16 oz al levantarte. En la prueba 2, sorbos de 2–3 oz en los minutos 20 y 40, iguales en cada repetición.</li>
       <li><b>Antes:</b> ≥72 h sin calidad para el umbral; ≥48 h para la Z2; nada de fuerza de piernas el día antes.</li>
       <li><b>Solo:</b> sin grupo ni conversación; con gente la FC no se compara.</li>
@@ -3295,7 +3350,7 @@ function fcCalCardHtml() {
       <li><b>Strap:</b> HRM 600, wet and snug; the same in every test. Automatic threshold detection on the watch <b>off</b>.</li>
       <li><b>Shoes:</b> the same every time (Rebel for threshold, Novablast for Z2).</li>
       <li><b>Body:</b> sleep ≥7 h, HRV inside its band, resting HR ≤57, no pain, energy ≥7. If one fails, postpone 24–48 h. Use Today's conditions.</li>
-      <li><b>Food and caffeine:</b> the same every time. No caffeine before (your Celsius is at 9 am). Threshold: 30–50 g of carbohydrate 60–90 min before. Z2: water and your usual.</li>
+      <li><b>Food and caffeine:</b> the same every time. No caffeine before (your Celsius is at 9 am). Threshold: 40–60 g of carbohydrate 60–90 min before. Z2: water and your usual.</li>
       <li><b>Water:</b> 12–16 oz when you wake up. In test 2, 2–3 oz sips at minutes 20 and 40, the same each repeat.</li>
       <li><b>Before:</b> ≥72 h without quality for the threshold test; ≥48 h for Z2; no leg strength the day before.</li>
       <li><b>Alone:</b> no group or conversation; with people HR is not comparable.</li>
@@ -6815,6 +6870,7 @@ function fcCalCardHtml() {
         let advanced = null;
         try { advanced = calcAdvancedAnalytics(points, lthr, (state.profile && Number(state.profile.maxHR)) || null); } catch (e) { console.warn('advanced analytics failed', e); }
         const timeInZones = calcTimeInZones(points, lthr);
+        timeInZones.lthr = lthr; // 2026.12.27-1: con qué umbral se calcularon las zonas
         const pacingConsistency = calcPacingConsistency(realSplitsMi);
         const hrvProxy = calcHRVProxy(points);
         const hrDataQuality = calcHRDataQuality(points);
@@ -7369,7 +7425,7 @@ function fcCalCardHtml() {
         title: { en: 'Physiological Parameters', es: 'Parámetros Fisiológicos' },
         subtitle: { en: 'For personalized HR zones.', es: 'Para zonas de FC personalizadas.' },
         fields: [
-          { key: 'lthr', type: 'number', label: { en: 'LTHR (bpm)', es: 'LTHR (bpm)' }, hint: { en: 'Certified 174 (threshold test)', es: 'Certificado 174 (prueba de umbral)' }, min: 120, max: 200 },
+          { key: 'lthr', type: 'number', label: { en: 'LTHR (bpm)', es: 'LTHR (bpm)' }, hint: { en: '183 from the Dec 19, 2026 test', es: '183 de la prueba del 19-dic-2026' }, min: 120, max: 200 },
           { key: 'sleepAvg', type: 'select', label: { en: 'Average sleep', es: 'Sueño promedio' }, options: [{ en: '< 6h', es: '< 6h' }, { en: '6-7h', es: '6-7h' }, { en: '7-8h', es: '7-8h' }, { en: '8+ h', es: '8+ h' }], required: true },
           { key: 'stressLevel', type: 'select', label: { en: 'Current stress level', es: 'Nivel de estrés actual' }, options: [{ en: 'Low', es: 'Bajo' }, { en: 'Moderate', es: 'Moderado' }, { en: 'High', es: 'Alto' }, { en: 'Very high', es: 'Muy alto' }], required: true }
         ]
@@ -8214,8 +8270,8 @@ function fcCalCardHtml() {
       const OBJ = {
         easy: es ? 'Base aeróbica: frases completas, sin Z3' : 'Aerobic base: full sentences, no Z3',
         long: es ? 'Resistencia en Z2; el final también es fácil' : 'Endurance in Z2; the end is easy too',
-        tempo: es ? `Ritmo sostenido en ${z.z4lo}–172; si pasa de ${z.z5lo - 1} más de 60 s, bajar` : `Sustained ${z.z4lo}–172; above ${z.z5lo - 1} for 60 s, ease off`,
-        course: es ? `Milla 1 en ${z.z4lo}–172 · millas 2–5 techo ${z.z5lo - 1} · milla 6 hasta 180` : `Mile 1 ${z.z4lo}–172 · miles 2–5 cap ${z.z5lo - 1} · mile 6 up to 180`,
+        tempo: es ? `Ritmo sostenido en ${z.z4lo}–${fcTempoBand().hi}; si pasa de ${z.z5lo - 1} más de 60 s, bajar` : `Sustained ${z.z4lo}–${fcTempoBand().hi}; above ${z.z5lo - 1} for 60 s, ease off`,
+        course: es ? `Milla 1 en ${z.z4lo}–${fcTempoBand().hi} · millas 2–5 techo ${z.z5lo - 1} · milla 6 hasta 180` : `Mile 1 ${z.z4lo}–${fcTempoBand().hi} · miles 2–5 cap ${z.z5lo - 1} · mile 6 up to 180`,
         hills: es ? 'Subidas fuertes con zancada corta; Z4–Z5 al final de cada una' : 'Strong climbs, short stride; Z4–Z5 at the end of each',
         intervals: es ? 'Z4–Z5 al menos la mitad del tiempo de cada repetición' : 'Z4–Z5 at least half of each rep',
         march: es ? 'Pasos cortos, sin trotar con el chaleco' : 'Short steps, no jogging with the vest',
@@ -8223,7 +8279,7 @@ function fcCalCardHtml() {
       };
       add(es ? 'OBJETIVO' : 'OBJECTIVE', OBJ[k]);
       const fc = k === 'easy' || k === 'long' ? `${fcLine[1] || z.z2lo}–${fcLine[2] || z.z2hi} · ${es ? `alerta en ${fcRule('easyAlertHR')} con calor` : `alert at ${fcRule('easyAlertHR')} when hot`}`
-        : k === 'march' ? '≤150' : k === 'tempo' ? `${z.z4lo}–172` : k === 'course' ? `${z.z4lo}–180` : (k === 'hills' || k === 'intervals') ? `Z4–Z5 (≥${z.z4lo})` : '';
+        : k === 'march' ? '≤150' : k === 'tempo' ? `${z.z4lo}–${fcTempoBand().hi}` : k === 'course' ? `${z.z4lo}–180` : (k === 'hills' || k === 'intervals') ? `Z4–Z5 (≥${z.z4lo})` : '';
       // Lo que ya dice el número grande de la tarjeta no se repite.
       const hl = (typeof sessionHeadline === 'function' && sessionHeadline(s)) || {};
       if (!/fc|hr/i.test(String(hl.big || ''))) add(es ? 'FC' : 'HR', fc);
@@ -8234,7 +8290,7 @@ function fcCalCardHtml() {
       add(es ? 'AGUA' : 'WATER', q || k === 'long' ? (k === 'course' ? (es ? '8 oz o más, en sorbos en las millas 2 y 4' : '8+ oz, sips at miles 2 and 4') : (es ? '8 oz o más durante, en sorbos' : '8+ oz during, in sips'))
         : k === 'march' ? (es ? '8 oz y medio guineo antes' : '8 oz and half a banana before') : (es ? 'lleva agua aunque sea fácil' : 'carry water even if easy'));
       if (k === 'course') add(es ? 'COMIDA' : 'FOOD', es ? 'completa 3–4 h antes + merienda 1.5–2 h antes' : 'full meal 3–4 h before + snack 1.5–2 h before');
-      else if (q) add(es ? 'COMIDA' : 'FOOD', es ? 'merienda de 30–50 g de carbohidrato 1.5–2 h antes' : '30–50 g carb snack 1.5–2 h before');
+      else if (q) add(es ? 'COMIDA' : 'FOOD', es ? 'merienda de 40–60 g de carbohidrato 1.5–2 h antes' : '40–60 g carb snack 1.5–2 h before');
       const cancel = es ? `Cancela o pasa a Z2 si: HRV ≤${fcRule('hrvNightMin')} · FC en reposo ≥${fcRule('rhrMax')} · sueño <${fcRule('sleepMin')} h · dolor articular · fiebre${q ? ` · sensación >${fcRule('heatQualityMax')} °F` : ''}`
         : `Cancel or go Z2 if: HRV ≤34 · resting HR ≥60 · sleep <6 h · joint pain · fever${q ? ' · feels-like >90 °F' : ''}`;
       return `<dl class="tp-mb" onclick="event.stopPropagation()">${R.join('')}</dl><p class="tp-mb-cancel">${cancel}</p>`;
@@ -12995,7 +13051,7 @@ function fcCalCardHtml() {
         out.push('   - Tipo por palabra clave; el importador toma la PRIMERA que encuentra en este orden: fácil → tempo → intervalos → largas → descanso → cruzado. No pongas "fácil" en una línea que no sea fácil.');
         out.push('   - Marcha con chaleco: "entrenamiento cruzado: caminata con chaleco X lb, N.N miles ..., FC 150 o menos". La fuerza va al final: "Luego fuerza A" o "Luego fuerza B".');
         out.push('   - Distancia siempre en "N.N miles" y ANTES de cualquier "10K". Nada de km.');
-        out.push('   - Intensidad por FC con "FC 130 a 148" (con "a", sin guion). NO escribas rangos con guion ("12:00-12:30") ni "mm:ss/mi"; para ritmos usa "12:00 a 12:30".');
+        out.push('   - Intensidad por FC con "FC ' + fcEasyBand().lo + ' a ' + fcEasyBand().hi + '" (con "a", sin guion). NO escribas rangos con guion ("12:00-12:30") ni "mm:ss/mi"; para ritmos usa "12:00 a 12:30".');
         out.push('   - Palabras prohibidas dentro de las líneas (confunden al importador): marcha, martes, enfriamiento, viento, abdomen, montaña, resto, recovery, longitud, y nombres de días.');
         out.push('   - Después del bloque, 3 líneas máximo con el porqué de los cambios. Idioma de la respuesta: español.');
       } else {
@@ -14319,9 +14375,9 @@ function fcCalCardHtml() {
       // ── Días fáciles y largos: zona, arranque, cadencia, desacople, caminatas, esfuerzo ──
       if (easyLike && zs && tot > 60) {
         const z3 = zs[3] || 0, z45 = (zs[4] || 0) + (zs[5] || 0), over = z3 + z45, pct = Math.round(over / tot * 100);
-        if (pct > 10) addBad(`${mmss(z3)} en Z3${z45 >= 30 ? ' y ' + mmss(z45) + ' en Z4–Z5' : ''} (${pct} % del tiempo sobre 148 lpm). Un día ${key === 'long' ? 'largo' : 'fácil'} se queda en Z2.`,
+        if (pct > 10) addBad(`${mmss(z3)} en Z3${z45 >= 30 ? ' y ' + mmss(z45) + ' en Z4–Z5' : ''} (${pct} % del tiempo sobre ${fcZ2TopOf(act)} lpm). Un día ${key === 'long' ? 'largo' : 'fácil'} se queda en Z2.`,
           `Pon la alerta del reloj en ${easyAlert} (con calor); cuando suene, baja el ritmo o camina 20–30 s hasta ~${easyAlert - 10} y retoma.`);
-        else if (pct <= 5) good.push(`Disciplina de zona: ${100 - pct} % del tiempo en Z1–Z2 (solo ${mmss(over)} sobre 148 lpm).`);
+        else if (pct <= 5) good.push(`Disciplina de zona: ${100 - pct} % del tiempo en Z1–Z2 (solo ${mmss(over)} sobre ${fcZ2TopOf(act)} lpm).`);
         const sp1 = a.realSplitsMi && a.realSplitsMi[0];
         if (sp1 && !sp1.partial && sp1.avgHR >= easyAlert) addBad(`Milla 1 con FC ${Math.round(sp1.avgHR)} lpm: saliste más rápido de lo que pide la zona.`,
           'Los primeros 10 min a ritmo fijo y suave, sin dejarte llevar por el ritmo promedio del reloj.');
@@ -14334,7 +14390,7 @@ function fcCalCardHtml() {
           else if (v > 7.5) addBad(`Desacople de ${v.toFixed(1)} % (meta <7.5 %).`, 'Baja el ritmo para que la FC no suba a mitad de sesión y revisa hidratación y calor.');
         }
         const ws = ((a.runWalk && a.runWalk.walkSegments) || []).filter(w => (w.durationSec || 0) >= 15); // 2026.12.21-1: paradas <15 s (agua) no cuentan
-        if (ws.length) addBad(`${ws.length} caminata(s) (${mmss(ws.reduce((x, w) => x + (w.durationSec || 0), 0))} en total) en una sesión continua.`, 'Baja el ritmo antes de que la FC pase de 148 para no tener que parar.');
+        if (ws.length) addBad(`${ws.length} caminata(s) (${mmss(ws.reduce((x, w) => x + (w.durationSec || 0), 0))} en total) en una sesión continua.`, `Baja el ritmo antes de que la FC pase de ${fcZ2TopOf(act)} para no tener que parar.`);
         else if (a.runWalk && a.runWalk.runPct >= 98) good.push('Sesión continua, sin caminatas.');
         const rpe = num(mf.rpe);
         if (key === 'easy' && rpe != null && rpe >= 5) addBad(`Esfuerzo percibido ${rpe}/10 en un día fácil (se siente ≤4).`, 'Revisa calor, hidratación, comida previa y la carga de los días anteriores.');
@@ -14452,7 +14508,7 @@ function fcCalCardHtml() {
         const en = num(mf.energyLevel);
         if (en != null && en <= 4) addBad(`Energía ${en}/10 antes de una sesión de calidad.`, 'Con energía ≤4, revisa comida, sueño y carga antes de salir; considera pasar la sesión a Z2.');
         const sn = ans('ps_snackTime'), sw = ans('ps_snackWhat');
-        if (sn === 'Más de 3 h' || sn === 'No comí' || sw === 'Nada') addBad(`Comida previa: ${[sn, sw].filter(Boolean).join(', ').toLowerCase()}.`, 'Merienda 1.5–2 h antes con 30–50 g de carbohidrato, poca grasa y poca fibra (por ejemplo, un guineo con 2 galletas de soda con miel).');
+        if (sn === 'Más de 3 h' || sn === 'No comí' || sw === 'Nada') addBad(`Comida previa: ${[sn, sw].filter(Boolean).join(', ').toLowerCase()}.`, 'Merienda 1.5–2 h antes con 40–60 g de carbohidrato, poca grasa y poca fibra (por ejemplo, un guineo con 2 galletas de soda con miel).');
         else if (sw === 'Comida completa' && ['Menos de 1 h', '1 a 2 h', '2 a 3 h'].includes(sn)) addBad(`Comida completa ${sn.toLowerCase()} antes de la calidad.`, 'Comida completa 3–4 h antes y, si hace falta, merienda ligera 1.5–2 h antes.');
         else if (sn === '1 a 2 h') good.push('Merienda entre 1 y 2 h antes.');
         else if (sn === 'Menos de 1 h') fix.push('Merienda ligera 1.5–2 h antes; menos de 1 h solo si es algo muy pequeño (medio guineo).');
@@ -14470,6 +14526,12 @@ function fcCalCardHtml() {
         const vest = num(mf.vestLb);
         if (vest != null && vest !== 20) addBad(`Chaleco de ${vest} lb (noviembre: fijo en 20 lb, agua incluida).`, 'Vuelve a 20 lb.');
         if (/caliente|ampolla|roz/i.test(String(mf.feetNotes || ''))) addBad(`Pies: ${mf.feetNotes}.`, 'Revisa los pies en la milla 1 y cambia las medias si hace falta.');
+      }
+
+      // ── 2026.12.27-1: tope por sesión ──
+      if ((easyLike || quality) && key !== 'race') {
+        const cp = fcSessionCap(act.dateISO, act.id);
+        if (cp && act.totalDistMi > cp.cap + 0.05) addBad(`Distancia de ${act.totalDistMi.toFixed(2)} mi: pasa el tope por sesión de ${cp.cap.toFixed(1)} mi.`, 'La próxima carrera larga se queda en el tope: 110 % de la más larga de los últimos 30 días.');
       }
 
       // ── Todas las sesiones: regla de cancelar, agua, síntomas, pantorrillas, respuestas ──
@@ -14681,9 +14743,9 @@ function fcCalCardHtml() {
     // (deriva cardíaca, proyección del VDOT) se traduce al español del mismo modo. ═══
     const FC_TX_EN = [
       [/^Nada fuera de las reglas en esta sesión\.?$/, 'Nothing outside the rules in this session.'],
-      [/^(\S+) en Z3(?: y (\S+) en Z4–Z5)? \((\d+) % del tiempo sobre 148 lpm\)\. Un día (largo|fácil) se queda en Z2\.$/, (m, a, b, p, d) => `${a} in Z3${b ? ` and ${b} in Z4–Z5` : ''} (${p} % of the time above 148 bpm). A ${d === 'largo' ? 'long' : 'easy'} day stays in Z2.`],
+      [/^(\S+) en Z3(?: y (\S+) en Z4–Z5)? \((\d+) % del tiempo sobre (\d+) lpm\)\. Un día (largo|fácil) se queda en Z2\.$/, (m, a, b, p, top, d) => `${a} in Z3${b ? ` and ${b} in Z4–Z5` : ''} (${p} % of the time above ${top} bpm). A ${d === 'largo' ? 'long' : 'easy'} day stays in Z2.`],
       [/^Pon la alerta del reloj en (\d+) \(con calor\); cuando suene, baja el ritmo o camina 20–30 s hasta ~(\d+) y retoma\.$/, 'Set the watch alert at $1 (when hot); when it sounds, slow down or walk 20–30 s until ~$2 and resume.'],
-      [/^Disciplina de zona: (\d+) % del tiempo en Z1–Z2 \(solo (\S+) sobre 148 lpm\)\.$/, 'Zone discipline: $1 % of the time in Z1–Z2 (only $2 above 148 bpm).'],
+      [/^Disciplina de zona: (\d+) % del tiempo en Z1–Z2 \(solo (\S+) sobre (\d+) lpm\)\.$/, 'Zone discipline: $1 % of the time in Z1–Z2 (only $2 above $3 bpm).'],
       [/^Milla 1 con FC (\d+) lpm: saliste más rápido de lo que pide la zona\.$/, 'Mile 1 at HR $1 bpm: you started faster than the zone allows.'],
       [/^Los primeros 10 min a ritmo fijo y suave, sin dejarte llevar por el ritmo promedio del reloj\.$/, 'First 10 min at a steady, easy pace, without chasing the watch\'s average pace.'],
       [/^Cadencia de (\d+) spm \(meta ≥168\)\.$/, 'Cadence of $1 spm (goal ≥168).'],
@@ -14693,7 +14755,7 @@ function fcCalCardHtml() {
       [/^Desacople de ([\d.]+) %$/, 'Decoupling of $1 %'],
       [/^Baja el ritmo para que la FC no suba a mitad de sesión y revisa hidratación y calor\.$/, 'Slow down so HR does not climb mid-session, and check hydration and heat.'],
       [/^(\d+) caminata\(s\) \((\S+) en total\) en una sesión continua\.$/, '$1 walk break(s) ($2 in total) in a continuous session.'],
-      [/^Baja el ritmo antes de que la FC pase de 148 para no tener que parar\.$/, 'Slow down before HR passes 148 so you do not have to stop.'],
+      [/^Baja el ritmo antes de que la FC pase de (\d+) para no tener que parar\.$/, 'Slow down before HR passes $1 so you do not have to stop.'],
       [/^Sesión continua, sin caminatas\.$/, 'Continuous session, no walk breaks.'],
       [/^Esfuerzo percibido (\d+)\/10 en un día fácil \(se siente ≤4\)\.$/, 'Perceived effort $1/10 on an easy day (should feel ≤4).'],
       [/^Revisa calor, hidratación, comida previa y la carga de los días anteriores\.$/, 'Check heat, hydration, pre-run food and the load of the previous days.'],
@@ -14750,11 +14812,13 @@ function fcCalCardHtml() {
       [/^Calentamiento con FC promedio (\d+) \(sobre Z2\)\.$/, 'Warm-up at average HR $1 (above Z2).'],
       [/^Equivalente 10K (\S+) contra (\S+) del (\S+) \((.+)\)\.$/, '10K equivalent $1 vs $2 on $3 ($4).'],
       [/^Compara con las condiciones de ese día .+$/, 'Compare with that day\'s conditions (heat, time, energy, water) before drawing conclusions.'],
+      [/^Distancia de ([\d.]+) mi: pasa el tope por sesión de ([\d.]+) mi\.$/, 'Distance of $1 mi: over the per-session cap of $2 mi.'],
+      [/^La próxima carrera larga se queda en el tope: .+$/, 'Keep the next long run at the cap: 110 % of your longest in the last 30 days.'],
       [/^Dormiste ([\d.]+) h antes de la sesión\.$/, 'You slept $1 h before the session.'],
       [/^Energía (\d+)\/10 antes de una sesión de calidad\.$/, 'Energy $1/10 before a quality session.'],
       [/^Con energía ≤4, revisa comida, sueño y carga antes de salir; considera pasar la sesión a Z2\.$/, 'With energy ≤4, check food, sleep and load before going out; consider switching the session to Z2.'],
       [/^Comida previa: (.+)\.$/, 'Pre-run food: $1.'],
-      [/^Merienda 1\.5–2 h antes con 30–50 g de carbohidrato.+$/, 'Snack 1.5–2 h before with 30–50 g of carbohydrate, low fat and low fiber (for example, a banana with 2 soda crackers and honey).'],
+      [/^Merienda 1\.5–2 h antes con 40–60 g de carbohidrato.+$/, 'Snack 1.5–2 h before with 40–60 g of carbohydrate, low fat and low fiber (for example, a banana with 2 soda crackers and honey).'],
       [/^Comida completa (.+) antes de la calidad\.$/, 'Full meal $1 before the quality session.'],
       [/^Comida completa 3–4 h antes y, si hace falta, merienda ligera 1\.5–2 h antes\.$/, 'Full meal 3–4 h before and, if needed, a light snack 1.5–2 h before.'],
       [/^Merienda entre 1 y 2 h antes\.$/, 'Snack between 1 and 2 h before.'],
@@ -16948,7 +17012,10 @@ function fcCalCardHtml() {
     // 2026.12.26-1: "Otra respuesta" ya no borra la opción elegida; ↻ solo toca lo de FitCoach (no FitCoach Pao);
     // aviso y copia sin conexión de las gráficas y el PDF; sin botones dentro de botones; moneda GRIT con teclado;
     // el foco vuelve al mismo botón al redibujar y al que abrió la ventana; la app puede girar en horizontal.
-    const APP_BUILD = '2026.12.26-1';
+    // 2026.12.27-1: tope por sesión (110 % de la carrera más larga de 30 días), 2 señales del cuerpo = descanso,
+    // porcentaje de sesiones cumplidas sin pasarse, números viejos (130–148, 165–172, 148) ahora salen del umbral del perfil,
+    // merienda de 40–60 g, calibración al día y hora de la carrera de 6 am para el calor. Sin cambio de datos guardados.
+    const APP_BUILD = '2026.12.27-1';
     console.log('%cFitCoach Táctico build ' + APP_BUILD, 'font-weight:bold');
 
     // ── PWA: offline support via a real service worker file (sw.js) ──
