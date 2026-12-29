@@ -1,5 +1,5 @@
 // FitCoach Táctico — service worker
-// Build: 2026.12.27-1 (pairs with index.html APP_BUILD 2026.12.27-1)
+// Build: 2026.12.29-1 (pairs with index.html APP_BUILD 2026.12.29-1)
 //
 // WHY THIS FILE LOOKS LIKE THIS
 // A cache-first service worker is the standard PWA recipe and it is the wrong recipe for a
@@ -22,7 +22,7 @@
 // worker exists.
 
 const CACHE_PREFIX = 'fitcoach-v';
-const CACHE_VERSION = 'fitcoach-v2026.12.27-1';
+const CACHE_VERSION = 'fitcoach-v2026.12.29-1';
 // 2026.12.26-1: gráficas y PDF sin conexión. Las direcciones llevan versión fija, así que se bajan una sola vez.
 // El nombre no empieza con 'fitcoach-v' a propósito: ni una versión nueva ni el botón ↻ las borran.
 const LIB_CACHE = 'fitcoach-lib-1';

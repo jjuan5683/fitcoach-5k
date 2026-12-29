@@ -5763,6 +5763,45 @@ function fcCalCardHtml() {
 
     // Intervals / hills: tag as "work" exactly the laps whose duration matches the planned reps,
     // so warm-up laps and 20-s strides are never counted as repetitions.
+    // 2026.12.29-1: nombre de cada vuelta. Garmin Coach manda la recuperación como "Run" (el TCX dice Active en todas),
+    // así que el tipo sale del plan vinculado o, sin plan, del ritmo. Trote o caminata, por la cadencia.
+    function lapRoles(act) {
+      if (!act || act.sport === 'biking' || !Array.isArray(act.laps)) return null;
+      const es = getLang() === 'es';
+      const L = lapTimeline(act).filter(l => l.dur >= 5 && l.distM >= 10);
+      const w = L.map((l, i) => l.lap.repType === 'work' ? i : -1).filter(i => i >= 0);
+      if (w.length < 2) return null;
+      const first = w[0], last = w[w.length - 1];
+      let rests = 0, prevRest = 0, prevBreak = 0;
+      for (let i = first + 1; i < last; i++) if (L[i].lap.repType !== 'work') { rests++; prevRest = L[i].dur; }
+      if (rests < 1) return null;
+      let n = 0;
+      return L.map((l, i) => {
+        const cad = l.lap.avgCadSPM || 0;
+        let role;
+        if (l.lap.repType === 'work') role = 'rep';
+        else if (i < first) role = l.dur <= 40 && l.pace > 0 && l.pace < 570 ? 'stride' : 'warmup';
+        else if (i > last) role = i === last + 1 && prevRest && Math.abs(l.dur - prevRest) <= Math.max(5, prevRest * 0.1) ? 'rest' : 'cooldown';
+        else role = 'rest';
+        const walk = cad > 0 && cad < 140;
+        const name = role === 'rep' ? `${es ? 'Repetición' : 'Rep'} ${++n}` : role === 'stride' ? (es ? 'Aceleración' : 'Stride') : role === 'warmup' ? (es ? 'Calentamiento' : 'Warm-up')
+          : role === 'cooldown' ? (es ? 'Final' : 'Cool-down') + (walk ? (es ? ' (caminando)' : ' (walking)') : '') : walk ? (es ? 'Caminata' : 'Walk') : (es ? 'Trote' : 'Jog');
+        return { role, name, dur: l.dur, pace: l.pace, cad: Math.round(cad), hr0: Math.round(l.lap.firstHR || 0), hr1: Math.round(l.lap.lastHR || 0), avgHR: Math.round(l.avgHR), maxHR: Math.round(l.maxHR) };
+      });
+    }
+    function lapRolesCard(act) {
+      const R = lapRoles(act); if (!R) return '';
+      const es = getLang() === 'es';
+      const col = { rep: 'var(--signal-amber)', rest: 'var(--olive-bright)', stride: 'var(--paper)', warmup: 'var(--paper-dim)', cooldown: 'var(--paper-dim)' };
+      return `<div class="sitrep-label">${es ? 'VUELTAS DE LA SESIÓN' : 'SESSION LAPS'}</div>
+            <div class="card">
+              <table class="fc-ft"><thead><tr><th>${es ? 'Paso' : 'Step'}</th><th>${es ? 'Tiempo' : 'Time'}</th><th>${es ? 'Ritmo' : 'Pace'}</th><th>${es ? 'FC' : 'HR'}</th></tr></thead><tbody>
+              ${R.map(r => `<tr><td style="border-left:3px solid ${col[r.role]}; padding-left:8px;${r.role === 'rep' ? ' font-weight:700;' : ''}">${esc(r.name)}</td><td>${secToMMSS(Math.round(r.dur))}</td><td>${r.pace > 0 && r.pace < 3600 ? fmtPaceNoUnit(r.pace) : '—'}</td><td>${r.role === 'rest' && r.hr0 && r.hr1 ? `${r.hr0}→${r.hr1}` : `${r.avgHR}/${r.maxHR}`}</td></tr>`).join('')}
+              </tbody></table>
+              <p class="fc-mini">${es ? 'Garmin Coach manda las recuperaciones como "Run". Aquí el nombre sale de tu plan vinculado o del ritmo; trote o caminata, de la cadencia. FC: promedio/máxima; en las recuperaciones, de inicio a fin.' : 'Garmin Coach sends recoveries as "Run". Here the name comes from your linked plan or the pace; jog or walk, from cadence. HR: average/max; on recoveries, start to end.'}</p>
+            </div>`;
+    }
+
     function matchPlannedReps(act, session, lthr) {
       if (!session || act.sport === 'biking') return null;
       const type = normalizeSessionType(session.type);
@@ -5794,7 +5833,7 @@ function fcCalCardHtml() {
         const tol = Math.max(4, r.durationValue * 0.08);
         while (k < laps.length && Math.abs(laps[k].dur - r.durationValue) > tol) k++;
         if (k >= laps.length) break;
-        matched.push({ lapIdx: laps[k].idx, label: r.label });
+        matched.push({ lapIdx: laps[k].idx, label: r.label, plan: r.durationValue });
         k++;
       }
       if (matched.length < Math.ceil(reps.length / 2)) return null;
@@ -5823,6 +5862,27 @@ function fcCalCardHtml() {
         const mean = repPaces.reduce((a, b) => a + b, 0) / repPaces.length;
         repCvPct = Math.round(Math.sqrt(repPaces.reduce((a, x) => a + (x - mean) ** 2, 0) / repPaces.length) / mean * 1000) / 10;
       }
+      // 2026.12.29-1: con repeticiones de distinta duración (3 × 3 min + 5 × 30 s) cada bloque se mide aparte.
+      const repGroups = [];
+      const wanted = [...String(session.notes || '').matchAll(/(\d+)\s*x\s*(\d+)\s*(min|s)\w*\s+a\s+(\d{1,2}):(\d{2})(?!\d)/gi)]
+        .map(m => ({ dur: +m[2] * (/min/i.test(m[3]) ? 60 : 1), pace: +m[4] * 60 + +m[5] }));
+      matched.forEach(m => {
+        const l = laps.find(x => x.idx === m.lapIdx); if (!l || !(l.pace > 0)) return;
+        let g = repGroups[repGroups.length - 1];
+        if (!g || g.planSec !== m.plan) { g = { planSec: m.plan, paces: [], target: null }; repGroups.push(g); const w = wanted.findIndex(x => x.dur === m.plan); if (w >= 0) g.target = wanted.splice(w, 1)[0].pace; }
+        g.paces.push(l.pace);
+      });
+      repGroups.forEach(g => {
+        const mean = g.paces.reduce((x, y) => x + y, 0) / g.paces.length;
+        g.avg = mean;
+        g.cv = g.paces.length >= 2 ? Math.round(Math.sqrt(g.paces.reduce((x, y) => x + (y - mean) ** 2, 0) / g.paces.length) / mean * 1000) / 10 : null;
+        // Margen por el GPS: 5 s/mi en repeticiones de 2 min o más; 15 s/mi en las cortas.
+        g.fast = g.target ? g.paces.filter(x => x < g.target - (g.planSec >= 120 ? 5 : 15)).length : 0;
+      });
+      if (repGroups.length > 1) {
+        const gs = repGroups.filter(g => g.cv != null), n = gs.reduce((x, g) => x + g.paces.length, 0);
+        repCvPct = n >= 3 ? Math.round(gs.reduce((x, g) => x + g.cv * g.paces.length, 0) / n * 10) / 10 : null;
+      }
       // Preparation (everything before the first rep): share of time above the Z2 ceiling.
       // Strides themselves are fast by design, so they are left out: warm-up laps + the free jogs.
       const f = zoneFloors(lthr);
@@ -5845,7 +5905,7 @@ function fcCalCardHtml() {
         kind: 'reps', planned: reps.length, matched: matched.length, labels: matched.map(m => m.label),
         timeInZones: { seconds: zs, pct: { z1: p(1), z2: p(2), z3: p(3), z4: p(4), z5: p(5) }, totalSec: tot },
         reps: repLaps.map(l => ({ lapIdx: l.idx, durSec: l.dur, distM: Math.round(l.distM), paceSecPerMi: l.pace, avgHR: Math.round(l.avgHR), maxHR: Math.round(l.maxHR) })),
-        repCvPct,
+        repCvPct, repGroups,
         strides: strideLaps.map(l => ({ durSec: l.dur, paceSecPerMi: l.pace, avgHR: Math.round(l.avgHR) })),
         warmup: prepDur ? { durSec: Math.round(prepDur), avgHR: Math.round(prepHrW / prepDur), abovePct: prepSec ? Math.round(prepAbove / prepSec * 100) : null, jogHR, ceiling: f.z3 - 1 } : null,
         cooldown: coolDur ? { durSec: Math.round(coolDur), paceSecPerMi: coolDist > 0 ? coolDur / (coolDist / 1609.344) : null,
@@ -6022,11 +6082,12 @@ function fcCalCardHtml() {
       // 2026.11.02-2: free steps (jog after a stride, the walk/jog down a hill) have no planned
       // length — use what they really took instead of assuming ~1 min each.
       const useRealOpen = !!(stepDur && stepDur.open && reps && reps.openActualSec > 0 && reps.openActualCount >= stepDur.open - 1);
-      const tgtSec = stepDur ? (useRealOpen ? stepDur.sec - stepDur.open * 60 + reps.openActualSec : stepDur.sec) : linkedSession.targetTimeSec;
+      const totM = /(\d{2,3})\s*min en total/i.exec(String(linkedSession.notes || '')); // 2026.12.29-1
+      const tgtSec = totM ? +totM[1] * 60 : stepDur ? (useRealOpen ? stepDur.sec - stepDur.open * 60 + reps.openActualSec : stepDur.sec) : linkedSession.targetTimeSec;
       if (tgtSec > 0) {
         const d = t.totalTimeSec - tgtSec, pct = d / tgtSec * 100;
-        const note = !stepDur || !stepDur.open ? '' : useRealOpen ? ` (${secToMMSS(stepDur.sec - stepDur.open * 60)} de pasos con tiempo fijo + ${stepDur.open} pausas y recuperaciones sin tiempo fijo, que duraron ${secToMMSS(reps.openActualSec)})` : ` (con ${stepDur.open} pausa(s) libre(s) de ~1 min)`;
-        rows.push([stepDur ? 'Duración total (según pasos)' : 'Duración', `${secToHHMMSS(tgtSec)}${note}`, secToHHMMSS(t.totalTimeSec), `${d >= 0 ? '+' : ''}${Math.round(d / 60)} min (${d >= 0 ? '+' : ''}${pct.toFixed(0)}%)`, verdict(pct, 15)]);
+        const note = totM || !stepDur || !stepDur.open ? '' : useRealOpen ? ` (${secToMMSS(stepDur.sec - stepDur.open * 60)} de pasos con tiempo fijo + ${stepDur.open} pausas y recuperaciones sin tiempo fijo, que duraron ${secToMMSS(reps.openActualSec)})` : ` (con ${stepDur.open} pausa(s) libre(s) de ~1 min)`;
+        rows.push([stepDur && !totM ? 'Duración total (según pasos)' : 'Duración', `${secToHHMMSS(tgtSec)}${note}`, secToHHMMSS(t.totalTimeSec), `${d >= 0 ? '+' : ''}${Math.round(d / 60)} min (${d >= 0 ? '+' : ''}${pct.toFixed(0)}%)`, verdict(pct, 15)]);
       }
 
       if (seg) {
@@ -6057,6 +6118,7 @@ function fcCalCardHtml() {
       if (reps) {
         rows.push(['Repeticiones', `${reps.planned}`, `${reps.matched}`, `${reps.matched - reps.planned}`, reps.matched >= reps.planned ? 'En objetivo' : 'Por debajo']);
         if (t.workPaceSecPerMi) rows.push(['Ritmo de las repeticiones', linePace > 0 ? fmtPace(linePace) : 'por esfuerzo', fmtPace(t.workPaceSecPerMi), '—', 'Informativo']);
+        (reps.repGroups || []).filter(g => g.target).forEach(g => { const d = Math.round(g.avg - g.target); rows.push([`${g.paces.length} × ${secToMMSS(g.planSec)}`, fmtPace(g.target), fmtPace(g.avg), `${d >= 0 ? '+' : ''}${d} s/mi`, g.fast ? `Más rápido (${g.fast} de ${g.paces.length})` : d > 15 ? 'Más lento' : 'En objetivo']); });
         if (reps.repCvPct != null) rows.push(['Consistencia entre repeticiones', 'CV ≤ 5%', `CV ${reps.repCvPct}%`, '—', reps.repCvPct <= 5 ? 'En objetivo' : 'Por encima']);
         const hard = (reps.timeInZones.pct.z4 || 0) + (reps.timeInZones.pct.z5 || 0);
         rows.push(['Tiempo en Z4–Z5 (repeticiones)', '≥ 50%', `${hard}%`, `${hard - 50 >= 0 ? '+' : ''}${hard - 50} pts`, hard >= 50 ? 'En objetivo' : 'Por debajo']);
@@ -6816,11 +6878,19 @@ function fcCalCardHtml() {
         const hasRealPauses = preCheckRunWalk.walkSegments.some(w => w.durationSec >= 15);
 
         const lapCandidates = laps.filter(l => l.distanceMeters > 50 && l.totalTimeSec > 10 && l.avgPaceSecPerMi > 0);
+        // 2026.12.29-1: rápido–lento–rápido 3 veces o más, con pausas de 5 min o menos = intervalos, aunque no se camine.
+        const altReps = (() => {
+          if (sport !== 'running' || lapCandidates.length < 5) return false;
+          const fp = Math.min(...lapCandidates.map(l => l.avgPaceSecPerMi)), k = lapCandidates.map(l => l.avgPaceSecPerMi <= fp * 1.3);
+          let c = 0; for (let i = 1; i < k.length - 1; i++) if (!k[i] && k[i - 1] && k[i + 1] && lapCandidates[i].totalTimeSec <= 300) c++;
+          return c >= 3;
+        })();
         let workPaceSecPerMi = null, workLapsCount = 0, recoveryLapsCount = 0, recoveryPaceSecPerMi = null;
-        if (hasRealPauses && lapCandidates.length >= 2) {
+        if ((hasRealPauses || altReps) && lapCandidates.length >= 2) {
           const fastestPace = Math.min(...lapCandidates.map(l => l.avgPaceSecPerMi));
           const workLapsArr = lapCandidates.filter(l => l.avgPaceSecPerMi <= fastestPace * 1.3);
-          const recoveryLapsArr = lapCandidates.filter(l => l.avgPaceSecPerMi > fastestPace * 1.3);
+          let recoveryLapsArr = lapCandidates.filter(l => l.avgPaceSecPerMi > fastestPace * 1.3);
+          if (altReps) { const a0 = lapCandidates.indexOf(workLapsArr[0]), a1 = lapCandidates.indexOf(workLapsArr[workLapsArr.length - 1]); recoveryLapsArr = recoveryLapsArr.filter(l => { const i = lapCandidates.indexOf(l); return i > a0 && i < a1; }); }
           // Interval structure requires at least one recovery lap. A steady run with a single
           // walk break has all laps at similar pace — it must not be relabeled as intervals.
           if (recoveryLapsArr.length >= 1) {
@@ -10656,6 +10726,7 @@ function fcCalCardHtml() {
               ${renderHRZones(a.timeInZones?.pct || { z1: 0, z2: 0, z3: 0, z4: 0, z5: 0 })}
             </div>
 
+            ${lapRolesCard(act)}
             <div class="sitrep-label">${t('pacing_consistency_label')}</div>
             <div class="card">
               ${isRepsSession(act) && a.repMatch.repCvPct != null ? `
@@ -13731,6 +13802,12 @@ function fcCalCardHtml() {
       });
       a.sessionScore = scored.score;
       a.sessionGrade = scored.grade;
+      // 2026.12.29-1: si un tercio o más de las repeticiones salió más rápida que lo escrito, la nota no pasa de B.
+      a.gradeCap = null;
+      if (rm && !seg && Array.isArray(rm.repGroups)) {
+        const fast = rm.repGroups.reduce((x, g) => x + (g.fast || 0), 0);
+        if (fast && fast / rm.matched >= 1 / 3 && a.sessionScore > 85) { a.gradeCap = { from: a.sessionScore, fast, of: rm.matched }; a.sessionScore = 85; a.sessionGrade = 'B'; }
+      }
       a.scoredOn = seg ? 'work_block' : csg ? 'course' : a.repMatch ? 'reps' : 'session';
       if (isTest) { a.sessionGrade = 'N/A'; a.scoredOn = 'test'; }
 
@@ -14423,8 +14500,13 @@ function fcCalCardHtml() {
           if (rm.repCvPct < 3) good.push(`Ritmo parejo entre repeticiones (CV ${rm.repCvPct} %).`);
           else if (rm.repCvPct >= 6) addBad(`Ritmo irregular entre repeticiones (CV ${rm.repCvPct} %).`, 'Busca el mismo ritmo de la repetición 2 a la última.');
         }
-        const p1 = rm.reps[0].paceSecPerMi, pn = rm.reps[rm.reps.length - 1].paceSecPerMi;
-        if (rm.reps.length >= 3 && p1 > 0 && pn > 0) {
+        // 2026.12.29-1: contra el ritmo escrito de cada bloque, y el cierre dentro del bloque más largo.
+        const G = Array.isArray(rm.repGroups) ? rm.repGroups : [], mixed = G.length > 1;
+        const fastN = G.reduce((x, g) => x + (g.fast || 0), 0);
+        if (fastN) addBad(`${fastN} de ${rm.matched} repeticiones más rápidas que lo escrito (${G.filter(g => g.fast).map(g => `${secToMMSS(g.planSec)} a ${fmtPaceNoUnit(g.avg)}, plan ${fmtPaceNoUnit(g.target)}`).join('; ')}).`, 'Pon alerta de ritmo en la repetición y frena en los primeros 20 s; si te sobra, anota "me sobró".');
+        const main = mixed ? G.slice().sort((x, y) => y.planSec * y.paces.length - x.planSec * x.paces.length)[0] : null;
+        const p1 = main ? main.paces[0] : rm.reps[0].paceSecPerMi, pn = main ? main.paces[main.paces.length - 1] : rm.reps[rm.reps.length - 1].paceSecPerMi;
+        if ((main ? main.paces.length : rm.reps.length) >= 3 && p1 > 0 && pn > 0) {
           if (pn <= p1) good.push(`Cerraste igual o más fuerte: ${fmtPaceNoUnit(p1)} → ${fmtPaceNoUnit(pn)}/mi.`);
           else if (pn > p1 + 15) addBad(`Te frenaste: ${fmtPaceNoUnit(p1)} → ${fmtPaceNoUnit(pn)}/mi.`, 'Sal 5–10 s/mi más suave en la repetición 1 para no pagarlo al final.');
         }
@@ -14439,7 +14521,7 @@ function fcCalCardHtml() {
         try { ex = executionAlerts(act, linked) || []; } catch (e) { ex = []; }
         const EXFIX = {
           strides: 'Aceleraciones de 20 s rápidas y sueltas (~8:00–8:30/mi), con 1 min caminando.',
-          warmup: 'Calentamiento de 12–15 min en Z2: baja el ritmo si ves 149.',
+          warmup: `Calentamiento de 12–15 min en Z2: baja el ritmo si ves ${fcZ2TopOf(act) + 1}.`,
           rep1: 'Repetición 1 a esfuerzo 7, sin pico de salida.',
           cooldown: '3 min caminando; después trota suave solo si la FC está en 135 o menos (caminar cuenta).',
           rpe: 'Revisa calor, hidratación, comida previa y la carga de los días anteriores.'
@@ -14488,7 +14570,7 @@ function fcCalCardHtml() {
           const over180 = m6.filter(z => z.hr > 180).length * st;
           if (m6.length) { if (over180 > 30) addBad(`Milla 6: ${mmss(over180)} sobre 180 lpm (máximo 30 s).`, 'En los repechos de la milla 6, al ver 180 afloja hasta bajar de 175.'); else good.push('Milla 6 dentro del tope de 180 lpm.'); }
           const wu = L.filter(z => z.t < Math.min(cs.fromSec, 900) && z.hr > 0);
-          if (wu.length > 20) { const wa = Math.round(wu.reduce((x, z) => x + z.hr, 0) / wu.length); if (wa <= 148) good.push(`Calentamiento en Z2 (FC promedio ${wa}).`); else addBad(`Calentamiento con FC promedio ${wa} (sobre Z2).`, 'Calentamiento de 12–15 min en Z2: baja el ritmo si ves 149.'); }
+          if (wu.length > 20) { const wa = Math.round(wu.reduce((x, z) => x + z.hr, 0) / wu.length); if (wa <= fcZ2TopOf(act)) good.push(`Calentamiento en Z2 (FC promedio ${wa}).`); else addBad(`Calentamiento con FC promedio ${wa} (sobre Z2).`, `Calentamiento de 12–15 min en Z2: baja el ritmo si ves ${fcZ2TopOf(act) + 1}.`); }
           const prev = state.tcxSessions.filter(x => x.id !== act.id && x.dateISO < act.dateISO && x.analysis && x.analysis.courseSegment).sort((x, y) => y.dateISO.localeCompare(x.dateISO))[0];
           if (prev) {
             const dt = cs.projected10KSec - prev.analysis.courseSegment.projected10KSec;
@@ -14770,6 +14852,8 @@ function fcCalCardHtml() {
       [/^Ritmo parejo entre repeticiones \(CV ([\d.]+) %\)\.$/, 'Even pace across reps (CV $1 %).'],
       [/^Ritmo irregular entre repeticiones \(CV ([\d.]+) %\)\.$/, 'Uneven pace across reps (CV $1 %).'],
       [/^Busca el mismo ritmo de la repetición 2 a la última\.$/, 'Aim for the same pace from rep 2 to the last one.'],
+      [/^(\d+) de (\d+) repeticiones más rápidas que lo escrito \((.+)\)\.$/, (m, a, b, c) => `${a} of ${b} reps faster than written (${c.replace(/ a (?=\d+:\d{2},)/g, ' at ')}).`],
+      [/^Pon alerta de ritmo en la repetición .+$/, 'Set a pace alert on the rep and ease off in the first 20 s; if you have more left, write down "had more".'],
       [/^Cerraste igual o más fuerte: (.+)$/, 'You finished as strong or stronger: $1'],
       [/^Te frenaste: (.+)$/, 'You faded: $1'],
       [/^Sal 5–10 s\/mi más suave en la repetición 1 para no pagarlo al final\.$/, 'Start rep 1 5–10 s/mi easier so you do not pay for it at the end.'],
@@ -14777,7 +14861,7 @@ function fcCalCardHtml() {
       [/^(\d+) % de las repeticiones en Z4–Z5 \(meta ≥50 %\)\.$/, '$1 % of the reps in Z4–Z5 (goal ≥50 %).'],
       [/^Sal al ritmo objetivo desde el primer minuto y busca FC 165 antes del minuto 2: .+$/, 'Go out at target pace from the first minute and reach HR 165 before minute 2: on short reps HR rises late, and the first ones come out soft if you start easy.'],
       [/^Aceleraciones de 20 s rápidas y sueltas \(~8:00–8:30\/mi\), con 1 min caminando\.$/, '20 s strides, fast and relaxed (~8:00–8:30/mi), with 1 min walking.'],
-      [/^Calentamiento de 12–15 min en Z2: baja el ritmo si ves 149\.$/, '12–15 min warm-up in Z2: slow down if you see 149.'],
+      [/^Calentamiento de 12–15 min en Z2: baja el ritmo si ves (\d+)\.$/, '12–15 min warm-up in Z2: slow down if you see $1.'],
       [/^Repetición 1 a esfuerzo 7, sin pico de salida\.$/, 'Rep 1 at effort 7, no spike at the start.'],
       [/^3 min caminando; después trota suave solo si la FC está en (\d+) o menos \(caminar cuenta\)\.$/, '3 min walking; then jog easy only if HR is at $1 or lower (walking counts).'],
       [/^3 min caminando; después trota suave solo si la FC está en (\d+) o menos; si no, camina \(caminar cuenta como cumplido\)\.$/, '3 min walking; then jog easy only if HR is at $1 or lower; otherwise walk (walking counts as done).'],
@@ -15315,6 +15399,12 @@ function fcCalCardHtml() {
           lines.push(`> Repeticiones emparejadas con el plan: ${a.repMatch.matched} de ${a.repMatch.planned} (por duración de vuelta; calentamiento y aceleraciones excluidos).`);
           lines.push('');
         }
+        const LR = lapRoles(t);
+        if (LR) {
+          lines.push('### Vueltas con nombre', '', '| Paso | Duración | Ritmo | FC Prom/Máx | Cadencia |', '|---|---|---|---|---|');
+          LR.forEach(r => lines.push(`| ${r.name} | ${secToMMSS(Math.round(r.dur))} | ${r.pace > 0 && r.pace < 3600 ? fmtPace(r.pace) : ND} | ${r.avgHR}/${r.maxHR} | ${r.cad || ND} spm |`));
+          lines.push('', '### Repeticiones', '');
+        }
         lines.push('| Rep | Pace | FC Prom/Máx | Cadencia | Potencia | Elev+ |');
         lines.push('|---|------|------|----------|----------|-------|');
         workReps.forEach((l, idx) => {
@@ -15343,28 +15433,32 @@ function fcCalCardHtml() {
         // exactly this session type (short reps + long, uneven recoveries).
         if (workReps.length >= 2) {
           // 2026.11.02-3: when rep 1 ran hot, compare from rep 2 — otherwise the hot start reads as fatigue.
-          const hot1 = firstRepHot(workReps) && workReps.length >= 3;
-          const first = workReps[hot1 ? 1 : 0], last = workReps[workReps.length - 1];
+          const G = (a.repMatch && a.repMatch.repGroups) || [], mixed = G.length > 1;
+          // 2026.12.29-1: con bloques distintos se compara dentro del bloque más largo, nunca 3 min contra 30 s.
+          let from = 0, to = workReps.length - 1;
+          if (mixed) { let c = 0, best = -1; G.forEach(g => { const v = g.planSec * g.paces.length; if (g.paces.length >= 2 && v > best) { best = v; from = c; to = c + g.paces.length - 1; } c += g.paces.length; }); to = Math.min(to, workReps.length - 1); }
+          const hot1 = !mixed && firstRepHot(workReps) && workReps.length >= 3;
+          const first = workReps[hot1 ? 1 : from], last = workReps[to];
           const hrDelta = Math.round(last.avgHR - first.avgHR);
           const paceDeltaSec = Math.round(last.avgPaceSecPerMi - first.avgPaceSecPerMi);
           const paceStable = Math.abs(paceDeltaSec) <= 15; // within ~15 sec/mi counts as held pace
-          lines.push(`**Deriva HR entre reps:** ${hrDelta >= 0 ? '+' : ''}${hrDelta} bpm de la rep ${hot1 ? 2 : 1} a la rep ${workReps.length} (${fmtPace(first.avgPaceSecPerMi)} → ${fmtPace(last.avgPaceSecPerMi)})${hot1 ? ` · la rep 1 (${fmtPace(workReps[0].avgPaceSecPerMi)}) salió rápida y queda fuera de la comparación` : ''}`);
+          lines.push(`**Deriva HR entre reps:** ${hrDelta >= 0 ? '+' : ''}${hrDelta} bpm de la rep ${hot1 ? 2 : from + 1} a la rep ${to + 1} (${fmtPace(first.avgPaceSecPerMi)} → ${fmtPace(last.avgPaceSecPerMi)})${hot1 ? ` · la rep 1 (${fmtPace(workReps[0].avgPaceSecPerMi)}) salió rápida y queda fuera de la comparación` : ''}`);
           // 2026.11.02-2: consistency of the set from the watch laps; rep 1 shown apart when it ran hot.
           const rmx = a.repMatch;
           if (rmx && rmx.repCvPct != null) {
             const ps = workReps.slice(1).map(l => l.avgPaceSecPerMi).filter(x => x > 0);
-            const rng = ps.length >= 2 ? ` · reps 2–${workReps.length}: ${fmtPaceNoUnit(Math.min(...ps))}–${fmtPace(Math.max(...ps))}` : '';
+            const rng = mixed ? ' · ' + G.map(g => `${g.paces.length} × ${secToMMSS(g.planSec)}: ${fmtPaceNoUnit(Math.min(...g.paces))}–${fmtPace(Math.max(...g.paces))}${g.cv != null ? ` (CV ${g.cv}%)` : ''}`).join(' · ') : ps.length >= 2 ? ` · reps 2–${workReps.length}: ${fmtPaceNoUnit(Math.min(...ps))}–${fmtPace(Math.max(...ps))}` : '';
             lines.push(`**Consistencia entre repeticiones:** CV ${rmx.repCvPct}%${rng}`);
           }
           lines.push('');
           if (paceStable && hrDelta > 10) {
             lines.push(`**Interpretación:** Ritmo estable con FC subiendo ${hrDelta} lpm — costo cardiovascular o térmico creciente, no pérdida de potencia muscular.`);
           } else if (!paceStable && paceDeltaSec > 0 && hrDelta >= 3) {
-            lines.push(`**Interpretación:** El ritmo bajó ${paceDeltaSec} s/mi y la FC subió ${hrDelta} lpm de ${hot1 ? 'la rep 2' : 'la primera'} a la última — fatiga muscular sumándose a la cardiovascular.`);
+            lines.push(`**Interpretación:** El ritmo bajó ${paceDeltaSec} s/mi y la FC subió ${hrDelta} lpm de ${hot1 ? 'la rep 2' : (mixed ? `la rep ${from + 1}` : 'la primera')} a la ${mixed ? `rep ${to + 1}` : 'última'} — fatiga muscular sumándose a la cardiovascular.`);
           } else if (!paceStable && paceDeltaSec > 0) {
             lines.push(`**Interpretación:** El ritmo bajó ${paceDeltaSec} s/mi con la FC prácticamente igual (${hrDelta >= 0 ? '+' : ''}${hrDelta} lpm) — menos velocidad al mismo costo cardíaco: fatiga muscular o calor${hot1 ? '' : ', o una primera repetición demasiado rápida'}.`);
           } else {
-            lines.push(`**Interpretación:** Ritmo y FC estables de ${hot1 ? 'la rep 2' : 'la primera'} a la última — repeticiones bien dosificadas.`);
+            lines.push(`**Interpretación:** Ritmo y FC estables de ${hot1 ? 'la rep 2' : (mixed ? `la rep ${from + 1}` : 'la primera')} a la ${mixed ? `rep ${to + 1}` : 'última'} — repeticiones bien dosificadas.`);
           }
           lines.push('');
         }
@@ -15670,7 +15764,7 @@ function fcCalCardHtml() {
             if (a.scoredOn === 'course') lines.push('*Calculado solo sobre el recorrido; ritmo y durabilidad no se evalúan porque los marca la pendiente.*');
             if (a.terrainGated) lines.push(`*Ritmo y durabilidad no se evalúan: terreno con ${a.terrainGated.mPerMi} m de subida + bajada por milla; el ritmo lo marca la pendiente.*`);
             lines.push('');
-            lines.push(`**Evaluación General:** ${a.sessionGrade} (${a.sessionScore}/100)${a.scoredOn === 'reps' ? ' — sobre las repeticiones' : a.scoredOn === 'work_block' ? ' — sobre el bloque de trabajo' : a.scoredOn === 'course' ? ' — sobre el recorrido (zonas y cadencia; el ritmo lo marca la pendiente)' : ''}`);
+            lines.push(`**Evaluación General:** ${a.sessionGrade} (${a.sessionScore}/100)${a.scoredOn === 'reps' ? ' — sobre las repeticiones' + (a.gradeCap ? `; tope B porque ${a.gradeCap.fast} de ${a.gradeCap.of} salieron más rápidas que lo escrito` : '') : a.scoredOn === 'work_block' ? ' — sobre el bloque de trabajo' : a.scoredOn === 'course' ? ' — sobre el recorrido (zonas y cadencia; el ritmo lo marca la pendiente)' : ''}`);
             if (Array.isArray(a.execAlerts) && a.execAlerts.length) {
               // 2026.11.02-3: the grade measures the main work; say plainly that the session around it had misses.
               const nW = a.execAlerts.filter(x => x.type === 'warn').length, nI = a.execAlerts.length - nW;
@@ -17015,7 +17109,10 @@ function fcCalCardHtml() {
     // 2026.12.27-1: tope por sesión (110 % de la carrera más larga de 30 días), 2 señales del cuerpo = descanso,
     // porcentaje de sesiones cumplidas sin pasarse, números viejos (130–148, 165–172, 148) ahora salen del umbral del perfil,
     // merienda de 40–60 g, calibración al día y hora de la carrera de 6 am para el calor. Sin cambio de datos guardados.
-    const APP_BUILD = '2026.12.27-1';
+    // 2026.12.29-1: vueltas con nombre (calentamiento, repetición, trote o caminata, final) aunque Garmin mande todo como "Run";
+    // la consistencia y el cierre se comparan solo entre repeticiones de la misma duración; ritmo de cada bloque contra el escrito;
+    // duración total según "NN min en total"; aviso del calentamiento con el techo de Z2 del perfil; nota con tope B si un tercio de las repeticiones pasa el ritmo escrito.
+    const APP_BUILD = '2026.12.29-1';
     console.log('%cFitCoach Táctico build ' + APP_BUILD, 'font-weight:bold');
 
     // ── PWA: offline support via a real service worker file (sw.js) ──
@@ -17095,6 +17192,16 @@ function fcCalCardHtml() {
         state.migrations[MARKER] = new Date().toISOString();
         saveState();
       } catch (e) { console.warn('migration 11.09-3', e); }
+    })();
+    // 2026.12.29-1: una sola vez, recalcula los intervalos desde el 21-dic con los bloques separados.
+    (function migrateRepGroups1229() {
+      const MARKER = 'rescore_2026.12.29-1';
+      try {
+        if (state.migrations?.[MARKER]) return;
+        (state.tcxSessions || []).filter(x => x.dateISO >= '2026-12-21' && x.analysis && x.analysis.repMatch).forEach(x => rescoreSession(x));
+        state.migrations = { ...(state.migrations || {}), [MARKER]: true };
+        saveState();
+      } catch (e) { console.warn('migration 12.29-1', e); }
     })();
     (function migrateSessionGrades() {
       // 2026.11.02-2: new marker so saved sessions are re-graded once with lap-exact rep pace,
